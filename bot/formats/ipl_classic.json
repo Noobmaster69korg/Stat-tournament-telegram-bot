@@ -1,0 +1,35 @@
+{
+  "name": "IPL Classic",
+  "legs": [
+    {
+      "name": "Batting leg",
+      "dataset": "ipl_batters",
+      "picks_per_team": 2,
+      "criteria": [
+        {"stat": "Runs", "label": "Runs", "better": "high"},
+        {"stat": "Ave",  "label": "Average", "better": "high", "decimals": 2},
+        {"stat": "SR",   "label": "Strike rate", "better": "high", "decimals": 2}
+      ]
+    },
+    {
+      "name": "Bowling leg",
+      "dataset": "ipl_bowlers",
+      "picks_per_team": 2,
+      "criteria": [
+        {"stat": "Wkts", "label": "Wickets", "better": "high"},
+        {"stat": "Ave",  "label": "Average", "better": "low", "decimals": 2},
+        {"stat": "Econ", "label": "Economy", "better": "low", "decimals": 2}
+      ]
+    }
+  ],
+  "tiebreak": {
+    "name": "SUPER OVER",
+    "dataset": "ipl_batters",
+    "picks_per_team": 1,
+    "criteria": [
+      {"stat": "Runs", "label": "Runs", "better": "high"},
+      {"stat": "SR", "label": "Strike rate", "better": "high", "decimals": 2},
+      {"stat": "6s", "label": "Sixes", "better": "high"}
+    ]
+  }
+}

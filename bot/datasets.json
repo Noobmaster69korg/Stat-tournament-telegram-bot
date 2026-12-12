@@ -1,0 +1,4 @@
+{
+  "ipl_batters": {"file": "stat_database_folder/clean/ipl_batters.csv", "label": "IPL Batting (per season)"},
+  "ipl_bowlers": {"file": "stat_database_folder/clean/ipl_bowlers.csv", "label": "IPL Bowling (per season)"}
+}
