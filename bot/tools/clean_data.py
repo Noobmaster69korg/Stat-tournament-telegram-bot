@@ -22,7 +22,7 @@ import pandas as pd
 TEXT_COLS = {"Player", "HS", "BBI", "Team"}
 
 
-def clean(path: Path) -> pd.DataFrame:
+def clean(path: Path, require: list[str] | None = None) -> pd.DataFrame:
     df = pd.read_csv(path, dtype=str, encoding="utf-8-sig")
     df = df.loc[:, [c for c in df.columns if not c.startswith("Unnamed")]]
     df.columns = [c.strip() for c in df.columns]
@@ -37,6 +37,10 @@ def clean(path: Path) -> pd.DataFrame:
             df[c] = pd.to_numeric(df[c], errors="coerce")
 
     df = df.dropna(subset=["Player", "Year"])
+    if require:                      # e.g. drop seasons where the player never bowled
+        before = len(df)
+        df = df.dropna(subset=require)
+        print(f"dropped {before - len(df)} rows with no {require}")
     df["Year"] = df["Year"].astype(int)
 
     # duplicates: keep the row with the most filled-in cells
@@ -57,10 +61,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("csv", type=Path)
     ap.add_argument("--out-dir", type=Path, default=None)
+    ap.add_argument("--require", nargs="*", default=None, help="columns that must have a value, e.g. --require Overs")
     a = ap.parse_args()
     out_dir = a.out_dir or a.csv.parent / "clean"
     out_dir.mkdir(parents=True, exist_ok=True)
-    df = clean(a.csv)
+    df = clean(a.csv, a.require)
     out = out_dir / a.csv.name
     df.to_csv(out, index=False)
     print(f"{len(df)} rows -> {out}")

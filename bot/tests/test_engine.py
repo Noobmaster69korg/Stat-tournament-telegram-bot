@@ -42,3 +42,11 @@ def test_wrong_pick_count(db):
     leg = MatchFormat.load("formats/ipl_classic.json").legs[0]
     with pytest.raises(ValueError):
         play_leg(db, leg, [Pick("V Kohli", 2016)], [Pick("JC Buttler", 2022)])
+
+
+def test_bowling_leg_lower_is_better(db):
+    leg = MatchFormat.load("formats/ipl_classic.json").legs[1]
+    res = play_leg(db, leg, [Pick("DJ Bravo", 2013), Pick("HV Patel", 2021)],
+                   [Pick("HV Patel", 2021), Pick("DJ Bravo", 2013)])
+    r = res.rounds[0]                                # Bravo 32 wkts/15.53 vs Patel 32 wkts/14.34
+    assert [c.winner for c in r.results] == [None, "B", "A"]   # wickets tied, Patel better avg, Bravo better econ
