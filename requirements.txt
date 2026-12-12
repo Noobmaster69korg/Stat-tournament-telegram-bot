@@ -1,4 +1,5 @@
 python-telegram-bot>=21
+python-dotenv
 rapidfuzz
 pandas
 pytest

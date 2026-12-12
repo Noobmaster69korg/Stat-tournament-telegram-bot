@@ -36,13 +36,15 @@ class MatchFormat:
     name: str
     legs: list[Leg]
     tiebreak: Leg | None = None
+    defaults: dict = field(default_factory=dict)   # default tournament settings
 
     @classmethod
     def load(cls, path: Path | str) -> "MatchFormat":
         d = json.loads(Path(path).read_text())
         mk = lambda l: Leg(l["name"], l["dataset"], l["picks_per_team"],
                            [Criterion(**c) for c in l["criteria"]], l.get("intro", ""))
-        return cls(d["name"], [mk(l) for l in d["legs"]], mk(d["tiebreak"]) if d.get("tiebreak") else None)
+        return cls(d["name"], [mk(l) for l in d["legs"]], mk(d["tiebreak"]) if d.get("tiebreak") else None,
+                   d.get("defaults", {}))
 
 
 @dataclass

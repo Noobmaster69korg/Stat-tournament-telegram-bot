@@ -1,5 +1,6 @@
 {
   "name": "IPL Classic",
+  "defaults": {"max_year_match": 1, "max_year_tourn": 3, "squad_size": 15},
   "legs": [
     {
       "name": "Batting leg",
