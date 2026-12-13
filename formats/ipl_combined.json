@@ -1,0 +1,175 @@
+{
+  "name": "IPL Combined Rounds",
+  "defaults": {
+    "max_year_match": 1,
+    "max_year_tourn": 3,
+    "squad_size": 15
+  },
+  "rounds": [
+    {
+      "name": "Main round",
+      "components": [
+        {
+          "name": "Batters",
+          "dataset": "ipl_batters",
+          "picks_per_team": 2,
+          "criteria": [
+            {
+              "stat": "Runs",
+              "label": "Runs",
+              "better": "high",
+              "decimals": 0
+            },
+            {
+              "stat": "Ave",
+              "label": "Average",
+              "better": "high",
+              "decimals": 2
+            },
+            {
+              "stat": "SR",
+              "label": "Strike rate",
+              "better": "high",
+              "decimals": 2
+            }
+          ]
+        },
+        {
+          "name": "Bowlers",
+          "dataset": "ipl_bowlers",
+          "picks_per_team": 2,
+          "criteria": [
+            {
+              "stat": "Wkts",
+              "label": "Wickets",
+              "better": "high",
+              "decimals": 0
+            },
+            {
+              "stat": "Ave",
+              "label": "Average",
+              "better": "low",
+              "decimals": 2
+            },
+            {
+              "stat": "Econ",
+              "label": "Economy",
+              "better": "low",
+              "decimals": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "SUPER OVER",
+      "components": [
+        {
+          "name": "Batters",
+          "dataset": "ipl_batters",
+          "picks_per_team": 1,
+          "criteria": [
+            {
+              "stat": "Runs",
+              "label": "Runs",
+              "better": "high",
+              "decimals": 0
+            },
+            {
+              "stat": "SR",
+              "label": "Strike rate",
+              "better": "high",
+              "decimals": 2
+            },
+            {
+              "stat": "6s",
+              "label": "Sixes",
+              "better": "high",
+              "decimals": 0
+            }
+          ]
+        },
+        {
+          "name": "Bowlers",
+          "dataset": "ipl_bowlers",
+          "picks_per_team": 1,
+          "criteria": [
+            {
+              "stat": "Wkts",
+              "label": "Wickets",
+              "better": "high",
+              "decimals": 0
+            },
+            {
+              "stat": "Ave",
+              "label": "Average",
+              "better": "low",
+              "decimals": 2
+            },
+            {
+              "stat": "Econ",
+              "label": "Economy",
+              "better": "low",
+              "decimals": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "SUPER OVER 2",
+      "components": [
+        {
+          "name": "Batters",
+          "dataset": "ipl_batters",
+          "picks_per_team": 1,
+          "criteria": [
+            {
+              "stat": "Runs",
+              "label": "Runs",
+              "better": "high",
+              "decimals": 0
+            },
+            {
+              "stat": "SR",
+              "label": "Strike rate",
+              "better": "high",
+              "decimals": 2
+            },
+            {
+              "stat": "6s",
+              "label": "Sixes",
+              "better": "high",
+              "decimals": 0
+            }
+          ]
+        },
+        {
+          "name": "Bowlers",
+          "dataset": "ipl_bowlers",
+          "picks_per_team": 1,
+          "criteria": [
+            {
+              "stat": "Wkts",
+              "label": "Wickets",
+              "better": "high",
+              "decimals": 0
+            },
+            {
+              "stat": "Ave",
+              "label": "Average",
+              "better": "low",
+              "decimals": 2
+            },
+            {
+              "stat": "Econ",
+              "label": "Economy",
+              "better": "low",
+              "decimals": 2
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

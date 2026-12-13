@@ -7,135 +7,445 @@ from statbot.db import DB
 from statbot.service import Service, UserError
 from statbot.stats import StatDB
 
-OWNER, HOST, U1, U2 = 1, 2, 11, 12
+OWNER, HOST, HOST2, U1, U2 = 1, 2, 3, 11, 12
 
 
 @pytest.fixture()
 def svc():
     s = Service(DB(":memory:"), StatDB(), OWNER)
-    for uid, un in [(OWNER, "own"), (HOST, "host"), (U1, "alice"), (U2, "bob")]:
+    for uid, un in [(OWNER, "own"), (HOST, "host"), (HOST2, "host2"), (U1, "alice"), (U2, "bob")]:
         s.upsert_user(uid, un, un)
-    s.add_host(HOST)
     return s
 
 
-def setup_match(s, a_squad, b_squad, **settings):
-    tid = s.create_tournament("Test Cup", HOST, "ipl_classic.json")
+A_SQUAD = ["V Kohli", "Shubman Gill", "DJ Bravo", "HV Patel"]
+B_SQUAD = ["JC Buttler", "DA Warner", "YS Chahal", "JJ Bumrah"]
+
+
+def new_tournament(s, fmt="ipl_classic.json", **settings):
+    tid = s.create_tournament("Test Cup", OWNER, fmt)
+    s.add_tournament_host(tid, HOST)
     for k, v in settings.items():
         s.set_setting(tid, k, str(v))
+    return tid
+
+
+def setup_match(s, a_squad, b_squad, fmt="ipl_classic.json", **settings):
+    tid = new_tournament(s, fmt, **settings)
     ta, tb = s.add_team(tid, "Alpha", U1), s.add_team(tid, "Beta", U2)
     for team, squad in ((ta, a_squad), (tb, b_squad)):
-        for ds, pl, yr in squad:
-            s.add_to_squad(team, ds, pl, yr)
+        for pl in squad:
+            s.add_to_squad(team, pl)
         s.submit_squad(team)
     return tid, ta, tb, s.create_match(tid, ta, tb)
 
 
-BAT, BOWL = "ipl_batters", "ipl_bowlers"
-A_SQUAD = [(BAT, "V Kohli", 2016), (BAT, "Shubman Gill", 2023), (BOWL, "DJ Bravo", 2013), (BOWL, "HV Patel", 2021)]
-B_SQUAD = [(BAT, "JC Buttler", 2022), (BAT, "DA Warner", 2016), (BOWL, "HV Patel", 2021), (BOWL, "DJ Bravo", 2013)]
+def pick_next(s, mid, team):
+    need = s.next_need(mid, team)
+    e = s.eligible(mid, team)[0]
+    year = s.allowed_years(mid, team, need[2].dataset, e["player"])[0]
+    s.record_pick(mid, team, e["id"], year)
 
 
 def pick_all(s, mid, team):
-    while (need := s.next_need(mid, team)):
-        s.record_pick(mid, team, s.eligible(mid, team)[0]["id"])
+    while s.next_need(mid, team):
+        pick_next(s, mid, team)
 
 
-def test_roles(svc):
-    assert svc.is_owner(OWNER) and svc.is_host(OWNER) and svc.is_host(HOST) and not svc.is_host(U1)
+# ---------------------------------------------------------------- hosts
+def test_owner_creates_tournaments_and_hosts_are_per_tournament(svc):
+    assert svc.is_owner(OWNER) and not svc.is_host(HOST)
     with pytest.raises(UserError):
-        svc.create_tournament("x", U1, "ipl_classic.json")
-    assert svc.find_user("@Alice")["id"] == U1
+        svc.create_tournament("x", HOST, "ipl_classic.json")          # hosts can't create tournaments
+    t1 = svc.create_tournament("One", OWNER, "ipl_classic.json")
+    t2 = svc.create_tournament("Two", OWNER, "ipl_classic.json")
+    svc.add_tournament_host(t1, HOST)
+    svc.add_tournament_host(t1, HOST2)                                  # several hosts on one tournament
+    svc.add_tournament_host(t2, HOST2)
+    assert svc.host_ids(t1) == [HOST, HOST2] and svc.host_ids(t2) == [HOST2]
+    assert svc.is_host_of(HOST, t1) and not svc.is_host_of(HOST, t2) and svc.is_host_of(OWNER, t2)
     with pytest.raises(UserError):
-        svc.find_user("@nobody")
+        svc.require_host_of(HOST, t2)                                   # host of One can't manage Two
+    assert [t["id"] for t in svc.tournaments_for_host(HOST)] == [t1]
+    assert [t["id"] for t in svc.tournaments_for_host(HOST2)] == [t1, t2]
+    assert svc.is_host(HOST) and not svc.is_host(U1)
+    svc.remove_tournament_host(t1, HOST)
+    assert svc.host_ids(t1) == [HOST2] and not svc.is_host(HOST)
+    with pytest.raises(UserError):
+        svc.remove_tournament_host(t1, HOST)
+    assert svc.notify_ids(t2) == [HOST2]
+    t3 = svc.create_tournament("Three", OWNER, "ipl_classic.json")
+    assert svc.notify_ids(t3) == [OWNER]                                # nobody assigned yet -> the owner
 
 
+def test_old_database_hosts_are_migrated(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.executescript("""CREATE TABLE tournaments(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, host_id INTEGER,
+        format_file TEXT, max_year_match INTEGER, max_year_tourn INTEGER, squad_size INTEGER,
+        win_pts INTEGER DEFAULT 2, tie_pts INTEGER DEFAULT 1);
+        INSERT INTO tournaments(name,host_id,format_file,max_year_match,max_year_tourn,squad_size)
+        VALUES('Old cup', 7, 'ipl_classic.json', 1, 3, 15);
+        CREATE TABLE matches(id INTEGER PRIMARY KEY AUTOINCREMENT, tournament_id INTEGER, team_a INTEGER,
+        team_b INTEGER, status TEXT DEFAULT 'scheduled', a_pts INTEGER, b_pts INTEGER, winner_id INTEGER, result TEXT);""")
+    con.commit()
+    con.close()
+    s = Service(DB(path), StatDB(), OWNER)
+    assert s.host_ids(1) == [7]                                         # the old single host is kept
+    assert s.tournament(1)["name"] == "Old cup"
+
+
+# ---------------------------------------------------------------- matches
 def test_full_match_flow(svc):
     tid, ta, tb, mid = setup_match(svc, A_SQUAD, B_SQUAD)
-    with pytest.raises(UserError):                       # not started yet
-        svc.record_pick(mid, ta, 1)
+    with pytest.raises(UserError):                                       # not started yet
+        svc.record_pick(mid, ta, 1, 2016)
     svc.start_match(mid)
     pick_all(svc, mid, ta)
-    assert not svc.all_picked(mid)                        # B hasn't picked
+    assert not svc.all_picked(mid)
     pick_all(svc, mid, tb)
-    assert svc.all_picked(mid)
     out = svc.resolve(mid)
     text = "\n".join(out.messages)
-    assert "Players sent by Alpha" in text and "BATTING LEG" in text and "BOWLING LEG" in text
+    assert "Players sent by Alpha" in text and "BATTING ROUND" in text
     assert out.finished or out.needs_tiebreak
+
+
+def test_combined_round_adds_both_comparisons(svc):
+    tid, ta, tb, mid = setup_match(svc, A_SQUAD, B_SQUAD, fmt="ipl_combined.json")
+    svc.start_match(mid)
+    assert len(svc._active_stage_indexes(svc.match(mid))) == 2          # batters + bowlers of the main round
+    pick_all(svc, mid, ta)
+    pick_all(svc, mid, tb)
+    out = svc.resolve(mid)
+    text = "\n".join(out.messages)
+    assert "MAIN ROUND" in text and "🔹 Batters" in text and "🔹 Bowlers" in text
     m = svc.match(mid)
+    # the match score is the combined points of both comparisons (max 2 comps x 2 duels x 3 criteria = 12)
     assert m["a_pts"] + m["b_pts"] <= 12
-    if out.finished:
-        assert "Alpha" in svc.format_table(tid)
+    if m["a_pts"] != m["b_pts"]:
+        assert out.finished and m["winner_id"] == (ta if m["a_pts"] > m["b_pts"] else tb)
 
 
-def test_year_limit_per_match(svc):
-    # 2016 appears twice in A's batters; per-match limit 1 -> only one of them is selectable
-    squad = [(BAT, "V Kohli", 2016), (BAT, "DA Warner", 2016), (BOWL, "DJ Bravo", 2013), (BOWL, "HV Patel", 2021)]
-    tid, ta, tb, mid = setup_match(svc, squad, B_SQUAD)
-    svc.start_match(mid)
-    first = svc.eligible(mid, ta)[0]
-    svc.record_pick(mid, ta, first["id"])
-    assert svc.next_need(mid, ta)[1] == 1
-    assert svc.eligible(mid, ta) == []                    # the other 2016 batter is blocked
-    with pytest.raises(UserError):
-        svc.record_pick(mid, ta, [s for s in svc.squad_of(ta) if s["year"] == 2016 and s["id"] != first["id"]][0]["id"])
-
-
-def test_year_limit_per_match_raised(svc):
-    squad = [(BAT, "V Kohli", 2016), (BAT, "DA Warner", 2016), (BOWL, "DJ Bravo", 2013), (BOWL, "HV Patel", 2021)]
-    tid, ta, tb, mid = setup_match(svc, squad, B_SQUAD, maxyear_match=2)
-    svc.start_match(mid)
-    pick_all(svc, mid, ta)                                # now possible
-    assert svc.next_need(mid, ta) is None
-
-
-def test_year_limit_per_tournament_counts_across_matches(svc):
-    tid, ta, tb, m1 = setup_match(svc, A_SQUAD, B_SQUAD, maxyear_tourn=1)
-    svc.start_match(m1)
-    pick_all(svc, m1, ta)
-    m2 = svc.create_match(tid, ta, tb)
-    svc.start_match(m2)
-    # every year in A's squad was used in match 1 and tournament limit is 1 -> nothing eligible
-    assert svc.eligible(m2, ta) == []
-
-
-def test_squad_rules(svc):
-    tid = svc.create_tournament("T", HOST, "ipl_classic.json")
-    svc.set_setting(tid, "squad_size", "2")
-    t = svc.add_team(tid, "A", U1)
-    svc.add_to_squad(t, BAT, "V Kohli", 2016)
-    with pytest.raises(UserError):
-        svc.add_to_squad(t, BAT, "V Kohli", 2016)         # duplicate
-    with pytest.raises(UserError):
-        svc.add_to_squad(t, BAT, "V Kohli", 1999)         # no such season
-    svc.add_to_squad(t, BAT, "DA Warner", 2016)
-    with pytest.raises(UserError):
-        svc.add_to_squad(t, BAT, "JC Buttler", 2022)      # full
-    with pytest.raises(UserError):
-        svc.submit_squad(t)                               # no bowlers
-
-
-def test_tied_match_goes_to_super_over(svc):
-    same = [(BAT, "V Kohli", 2016), (BAT, "Shubman Gill", 2023), (BOWL, "DJ Bravo", 2013), (BOWL, "HV Patel", 2021)]
-    tid, ta, tb, mid = setup_match(svc, same, same)       # identical squads, identical picks -> all ties
+def test_tied_round_triggers_next_round_and_picks_again(svc):
+    """Identical squads and identical (first-eligible) picks -> every round ties; combined format has 2 tie rounds."""
+    tid, ta, tb, mid = setup_match(svc, A_SQUAD, A_SQUAD, fmt="ipl_combined.json")
     svc.start_match(mid)
     pick_all(svc, mid, ta)
     pick_all(svc, mid, tb)
     out = svc.resolve(mid)
-    assert out.needs_tiebreak and svc.match(mid)["status"] == "tiebreak_picking"
-    pick_all(svc, mid, ta)
+    assert out.needs_tiebreak and svc.match(mid)["status"] == "tiebreak_picking" and svc.match(mid)["cur_round"] == 1
+    assert "SUPER OVER" in out.messages[-1]
+    pick_all(svc, mid, ta)                                              # second round picks (batter + bowler)
     pick_all(svc, mid, tb)
     out2 = svc.resolve(mid)
-    assert out2.finished and svc.match(mid)["status"] == "done"
+    assert out2.needs_tiebreak and svc.match(mid)["cur_round"] == 2     # still level -> third round
+    assert "Level at 0-0" in out2.messages[-1] or "Level at" in out2.messages[-1]
+    pick_all(svc, mid, ta)
+    pick_all(svc, mid, tb)
+    out3 = svc.resolve(mid)
+    assert out3.finished and svc.match(mid)["status"] == "done"
     assert "TIED" in svc.match(mid)["result"]
     row = svc.standings(tid)[0]
     assert row["t"] == 1 and row["pts"] == 1
 
 
+def test_tie_break_round_decides_the_match(svc):
+    spec = _spec(rounds=[{"name": "Round 1", "when": "always", "components": [_comp()]},
+                         {"name": "Round 2", "when": "if_tied", "components": [_comp(name="Batters again")]}])
+    tid = svc.create_challenge(U1, -100, "G", svc.save_format(U1, spec), invited_id=None)
+    mid = svc.accept_challenge(tid, U2)
+    a, b = svc.match(mid)["team_a"], svc.match(mid)["team_b"]
+    for team in (a, b):
+        svc.record_pick_free(mid, team, "V Kohli", 2016)                 # identical -> level after round 1
+    out = svc.resolve(mid)
+    assert out.needs_tiebreak and not out.finished
+    svc.record_pick_free(mid, a, "V Kohli", 2015)                        # 505 runs ...
+    svc.record_pick_free(mid, b, "A Chopra", 2008)                       # ... against 42 runs
+    out = svc.resolve(mid)
+    m = svc.match(mid)
+    assert out.finished and m["winner_id"] == a
+    assert m["a_pts"] > m["b_pts"] and "win the match" in m["result"]       # the deciding round's points
+
+
+def test_year_limit_is_per_player_season_and_applies_to_every_round(svc):
+    tid, ta, tb, mid = setup_match(svc, A_SQUAD, B_SQUAD)              # per-match year limit 1
+    svc.start_match(mid)
+    kohli = next(s for s in svc.squad_of(ta) if s["player"] == "V Kohli")
+    svc.record_pick(mid, ta, kohli["id"], 2016)
+    assert 2016 not in svc.allowed_years(mid, ta, "ipl_batters", "V Kohli")
+    assert 2015 in svc.allowed_years(mid, ta, "ipl_batters", "V Kohli")
+    with pytest.raises(UserError):
+        svc.record_pick(mid, ta, kohli["id"], 2016)
+    svc.record_pick(mid, ta, kohli["id"], 2015)                         # same player again, other year: fine
+    # other players are NOT affected by Kohli 2016 ...
+    assert svc.year_allowed(mid, ta, 2016, "ipl_batters", "DJ Bravo") is None
+    # ... and later rounds (after a tie) obey the same limit
+    svc.db.run("UPDATE matches SET status='tiebreak_picking', cur_round=2 WHERE id=?", mid)
+    assert "V Kohli 2016 as a batter" in svc.year_allowed(mid, ta, 2016, "ipl_batters", "V Kohli")
+
+
+def test_year_limit_per_tournament_counts_across_matches(svc):
+    tid, ta, tb, m1 = setup_match(svc, A_SQUAD, B_SQUAD, maxyear_tourn=1)
+    svc.start_match(m1)
+    k = next(s for s in svc.squad_of(ta) if s["player"] == "V Kohli")
+    svc.record_pick(m1, ta, k["id"], 2016)
+    m2 = svc.create_match(tid, ta, tb)
+    svc.start_match(m2)
+    assert 2016 not in svc.allowed_years(m2, ta, "ipl_batters", "V Kohli")
+    assert 2015 in svc.allowed_years(m2, ta, "ipl_batters", "V Kohli")
+
+
+def test_squad_rules(svc):
+    tid = new_tournament(svc, squad_size=2)
+    t = svc.add_team(tid, "A", U1)
+    svc.add_to_squad(t, "V Kohli")
+    with pytest.raises(UserError):
+        svc.add_to_squad(t, "V Kohli")
+    with pytest.raises(UserError):
+        svc.add_to_squad(t, "Nobody Real")
+    svc.add_to_squad(t, "DA Warner")
+    with pytest.raises(UserError):
+        svc.add_to_squad(t, "JC Buttler")
+    t2 = svc.add_team(tid, "B", U2)
+    svc.add_to_squad(t2, "V Kohli")
+    with pytest.raises(UserError):
+        svc.submit_squad(t2)
+
+
 def test_bad_settings(svc):
-    tid = svc.create_tournament("T", HOST, "ipl_classic.json")
+    tid = new_tournament(svc)
     with pytest.raises(UserError):
         svc.set_setting(tid, "nonsense", "1")
     with pytest.raises(UserError):
         svc.set_setting(tid, "squad_size", "abc")
+
+
+# ---------------------------------------------------------------- formats & single matches
+def _comp(**over):
+    c = {"name": "Batters", "dataset": "ipl_batters", "picks_per_team": 1,
+         "criteria": [{"stat": "Runs", "label": "Runs", "better": "high", "decimals": 0}]}
+    c.update(over)
+    return c
+
+
+def _spec(**over):
+    spec = {"name": "X", "defaults": {"max_year_match": 1},
+            "rounds": [{"name": "R1", "when": "always", "components": [_comp()]}]}
+    spec.update(over)
+    return spec
+
+
+def test_format_validation_and_roundtrip(svc):
+    ref = svc.save_format(U1, _spec())
+    assert ref.startswith("db:") and svc.format_by_ref(ref).rounds[0].components[0].criteria[0].stat == "Runs"
+    assert (ref, "⭐ X") in svc.list_formats(U1) and (ref, "⭐ X") not in svc.list_formats(U2)
+    r = lambda **k: {"name": "R", "components": [_comp()], **k}
+    bad = [_spec(name=" "), _spec(rounds=[]),
+           _spec(rounds=[r(components=[])]),
+           _spec(rounds=[r(components=[_comp(criteria=[])])]),
+           _spec(rounds=[r(components=[_comp(picks_per_team=9)])]),
+           _spec(rounds=[r(components=[_comp(dataset="nope")])]),
+           _spec(rounds=[r(components=[_comp(criteria=[{"stat": "NotAColumn", "label": "x", "better": "high"}])])]),
+           _spec(rounds=[r(name=" ")]),                                             # every round needs a name
+           _spec(rounds=[r(components=[_comp()] * 5)])]
+    for b in bad:
+        with pytest.raises(UserError):
+            svc.save_format(U1, b)
+
+
+def test_old_custom_format_in_database_still_works(svc):
+    import json
+    legacy = {"name": "Old", "defaults": {"max_year_match": 1}, "legs": [{
+        "name": "Bat", "dataset": "ipl_batters", "picks_per_team": 1,
+        "criteria": [{"stat": "Runs", "label": "Runs", "better": "high", "decimals": 0}]}]}
+    fid = svc.db.run("INSERT INTO formats(owner_id,name,spec) VALUES(?,?,?)", U1, "Old", json.dumps(legacy))
+    fmt = svc.format_by_ref(f"db:{fid}")
+    assert fmt.rounds[0].name == "Bat" and fmt.rounds[0].components[0].picks_per_team == 1
+
+
+def test_single_match_with_combined_round_and_tie_break(svc):
+    spec = _spec(rounds=[
+        {"name": "Round 1", "when": "always", "components": [
+            _comp(picks_per_team=1),
+            _comp(name="Bowlers", dataset="ipl_bowlers", picks_per_team=1,
+                  criteria=[{"stat": "Wkts", "label": "Wickets", "better": "high", "decimals": 0}])]},
+        {"name": "Round 2", "when": "if_tied", "components": [_comp()]}])
+    ref = svc.save_format(U1, spec)
+    tid = svc.create_challenge(U1, -100, "G", ref, invited_id=None)
+    assert svc.is_single(tid) and svc.tournaments_for_host(OWNER) == []
+    with pytest.raises(UserError):
+        svc.accept_challenge(tid, U1)
+    mid = svc.accept_challenge(tid, U2)
+    m = svc.match(mid)
+    a, b = m["team_a"], m["team_b"]
+    svc.record_pick_free(mid, a, "V Kohli", 2016)
+    with pytest.raises(UserError):
+        svc.record_pick_free(mid, a, "V Kohli", 1999)
+    assert svc.next_need(mid, a)[2].dataset == "ipl_bowlers"
+    svc.record_pick_free(mid, a, "DJ Bravo", 2013)
+    svc.record_pick_free(mid, b, "V Kohli", 2016)                        # identical picks on both sides -> tie
+    svc.record_pick_free(mid, b, "DJ Bravo", 2013)
+    out = svc.resolve(mid)
+    assert out.needs_tiebreak and svc.match(mid)["cur_round"] == 1
+    with pytest.raises(UserError):
+        svc.record_pick_free(mid, a, "V Kohli", 2016)                    # the year limit also applies to round 2
+    svc.record_pick_free(mid, a, "V Kohli", 2015)
+    svc.record_pick_free(mid, b, "DA Warner", 2016)
+    assert svc.resolve(mid).finished
+
+
+def test_invited_challenge_only_for_invited(svc):
+    ref = svc.save_format(U1, _spec())
+    tid = svc.create_challenge(U1, -100, "G", ref, invited_id=U2)
+    with pytest.raises(UserError):
+        svc.accept_challenge(tid, 99)
+    svc.accept_challenge(tid, U2)
+
+
+# ---------------------------------------------------------------- new in v7
+def _bat_comp(picks=1):
+    return _comp(picks_per_team=picks)
+
+
+def _bowl_comp(picks=1):
+    return _comp(name="Bowlers", dataset="ipl_bowlers", picks_per_team=picks,
+                 criteria=[{"stat": "Wkts", "label": "Wickets", "better": "high", "decimals": 0}])
+
+
+def test_batting_and_bowling_year_limits_are_separate(svc):
+    """Narine 2024 as a batter must never block Narine 2024 as a bowler (nor any 2024 bowler)."""
+    spec = _spec(rounds=[{"name": "R1", "when": "always", "components": [_bat_comp(), _bowl_comp()]}])
+    tid = svc.create_challenge(U1, -100, "G", svc.save_format(U1, spec), invited_id=None)
+    mid = svc.accept_challenge(tid, U2)
+    a = svc.match(mid)["team_a"]
+    svc.record_pick_free(mid, a, "SP Narine", 2024)                       # as a batter
+    assert svc.year_allowed(mid, a, 2024, "ipl_bowlers", "SP Narine") is None   # bowling 2024 is untouched
+    assert svc.year_allowed(mid, a, 2024, "ipl_batters", "SP Narine") is not None   # same batter-season again: blocked
+    assert svc.year_allowed(mid, a, 2024, "ipl_batters", "V Kohli") is None     # another batter, same year: fine
+    assert (2024, None) in svc.free_year_options(mid, a, "SP Narine")
+    svc.record_pick_free(mid, a, "SP Narine", 2024)                       # as a bowler: accepted
+
+
+def test_year_options_show_reason_for_blocked_seasons(svc):
+    tid = svc.create_challenge(U1, -100, "G", svc.save_format(U1, _spec(rounds=[
+        {"name": "R", "when": "always", "components": [_bat_comp(2)]}])), invited_id=None)
+    mid = svc.accept_challenge(tid, U2)
+    a = svc.match(mid)["team_a"]
+    svc.record_pick_free(mid, a, "SP Narine", 2024)
+    assert dict(svc.free_year_options(mid, a, "V Kohli"))[2024] is None        # other players' seasons don't block Kohli
+    opts = dict(svc.free_year_options(mid, a, "SP Narine"))
+    assert 2026 in opts and 2024 in opts                                   # every season is listed ...
+    assert opts[2026] is None and "SP Narine 2024 as a batter was already used 1x" in opts[2024]   # ... blocked ones say why
+
+
+def _play_main(svc, mid, a_pick, b_pick):
+    m = svc.match(mid)
+    svc.record_pick_free(mid, m["team_a"], *a_pick)
+    svc.record_pick_free(mid, m["team_b"], *b_pick)
+    return svc.resolve(mid)
+
+
+def test_any_number_of_rounds_and_a_decided_round_ends_the_match(svc):
+    rounds = [{"name": n, "components": [_bat_comp()]} for n in ("One", "Two", "Three", "Four", "Five", "Six")]
+    ref = svc.save_format(U1, _spec(rounds=rounds))                          # six rounds are fine
+    assert len(svc.format_by_ref(ref).rounds) == 6
+    tid = svc.create_challenge(U1, -100, "G", ref, invited_id=None)
+    mid = svc.accept_challenge(tid, U2)
+    out = _play_main(svc, mid, ("V Kohli", 2016), ("A Chopra", 2008))        # round 1 is not tied -> match over
+    m = svc.match(mid)
+    assert out.finished and not out.needs_tiebreak and m["status"] == "done" and "win the match" in m["result"]
+
+
+def test_tied_rounds_keep_going_until_one_is_decided(svc):
+    rounds = [{"name": n, "components": [_bat_comp()]} for n in ("One", "Two", "Three")]
+    tid = svc.create_challenge(U1, -100, "G", svc.save_format(U1, _spec(rounds=rounds)), invited_id=None)
+    mid = svc.accept_challenge(tid, U2)
+    out = _play_main(svc, mid, ("V Kohli", 2016), ("V Kohli", 2016))         # identical picks -> round 1 tied
+    assert out.needs_tiebreak and svc.match(mid)["cur_round"] == 1 and svc.stage_round_name(mid, 1) == "Two"
+    m = svc.match(mid)
+    svc.record_pick_free(mid, m["team_a"], "V Kohli", 2015)
+    svc.record_pick_free(mid, m["team_b"], "V Kohli", 2015)
+    out = svc.resolve(mid)                                                   # round 2 tied as well
+    assert out.needs_tiebreak and svc.match(mid)["cur_round"] == 2
+    svc.record_pick_free(mid, m["team_a"], "V Kohli", 2014)
+    svc.record_pick_free(mid, m["team_b"], "A Chopra", 2008)
+    out = svc.resolve(mid)
+    m = svc.match(mid)
+    assert out.finished and m["winner_id"] == m["team_a"] and "Three" in "\n".join(out.messages).title()
+
+
+def test_delete_saved_format(svc):
+    ref = svc.save_format(U1, _spec())
+    with pytest.raises(UserError):
+        svc.delete_format(U2, ref)                                           # not yours
+    tid = svc.create_tournament("T", OWNER, ref)
+    with pytest.raises(UserError):
+        svc.delete_format(U1, ref)                                           # a tournament uses it
+    ref2 = svc.save_format(U1, _spec(name="Y"))
+    assert svc.delete_format(U1, ref2) == "Y"
+    assert ref2 not in [r for r, _ in svc.list_formats(U1)]
+    # a finished friendly match no longer blocks deletion
+    ref3 = svc.save_format(U1, _spec(name="Z"))
+    c = svc.create_challenge(U1, -100, "G", ref3, invited_id=None)
+    with pytest.raises(UserError):
+        svc.delete_format(U1, ref3)                                 # challenge still open
+    svc.cancel_challenge(c, U1)
+    svc.delete_format(U1, ref3)
+
+
+def test_owner_can_delete_any_format_including_builtins(svc):
+    mine = svc.save_format(U1, _spec(name="Hostmade"))
+    assert ("db:" + mine[3:], "Hostmade (by " + svc.user_label(U1) + ")") in svc.my_formats(OWNER)
+    assert any(ref == "ipl_classic.json" for ref, _ in svc.my_formats(OWNER))
+    assert not any(ref.endswith(".json") for ref, _ in svc.my_formats(U1))           # others never see built-ins
+    with pytest.raises(UserError):
+        svc.delete_format(U1, "ipl_classic.json")                                    # only the owner may
+    assert svc.delete_format(OWNER, mine) == "Hostmade"                              # someone else's custom format
+    assert svc.delete_format(OWNER, "ipl_classic.json")
+    assert "ipl_classic.json" not in [r for r, _ in svc.list_formats(OWNER)]         # hidden everywhere
+    assert "ipl_combined.json" in [r for r, _ in svc.list_formats(OWNER)]
+
+
+def _reveal_match(svc, reveal):
+    rounds = [{"name": n, "components": [_bat_comp()]} for n in ("One", "Two")]
+    spec = _spec(rounds=rounds, reveal=reveal)
+    tid = svc.create_challenge(U1, -100, "G", svc.save_format(U1, spec), invited_id=None)
+    mid = svc.accept_challenge(tid, U2)
+    return mid, _play_main(svc, mid, ("V Kohli", 2016), ("V Kohli", 2016))      # round 1 is tied
+
+
+def test_tied_round_is_revealed_right_away_by_default(svc):
+    mid, out = _reveal_match(svc, "each_round")
+    text = "\n".join(out.messages)
+    assert out.needs_tiebreak and "V Kohli 2016" in text and "Players sent by" in text
+
+
+def test_tied_round_can_stay_hidden_until_the_match_ends(svc):
+    mid, out = _reveal_match(svc, "at_end")
+    text = "\n".join(out.messages)
+    assert out.needs_tiebreak and "V Kohli" not in text and "hidden until the match is over" in text
+    assert "ended level at 0-0" in text and "TWO" in text                       # but the tie and the next round are announced
+    m = svc.match(mid)
+    svc.record_pick_free(mid, m["team_a"], "V Kohli", 2015)
+    svc.record_pick_free(mid, m["team_b"], "A Chopra", 2008)
+    out = svc.resolve(mid)
+    final = "\n".join(out.messages)
+    assert out.finished and "reveal the players of the earlier rounds" in final
+    assert final.index("V Kohli 2016") < final.index("V Kohli 2015") < final.index("win the match")   # round 1 first, then 2
+    assert svc.db.all("SELECT 1 FROM held_messages") == []                       # nothing left over
+
+
+def test_hidden_rounds_are_revealed_even_if_the_last_round_is_also_tied(svc):
+    mid, out = _reveal_match(svc, "at_end")
+    m = svc.match(mid)
+    svc.record_pick_free(mid, m["team_a"], "V Kohli", 2015)
+    svc.record_pick_free(mid, m["team_b"], "V Kohli", 2015)
+    out = svc.resolve(mid)
+    final = "\n".join(out.messages)
+    assert out.finished and "V Kohli 2016" in final and "Match TIED" in final
+
+
+def test_invalid_reveal_value_is_rejected(svc):
+    with pytest.raises(UserError):
+        svc.save_format(U1, _spec(reveal="later"))

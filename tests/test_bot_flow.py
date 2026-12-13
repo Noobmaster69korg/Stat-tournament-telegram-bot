@@ -14,7 +14,7 @@ from statbot.db import DB
 from statbot.service import Service
 from statbot.stats import StatDB
 
-OWNER, HOST, ALICE, BOB, GROUP = 1, 2, 11, 12, -1001
+OWNER, HOST, HOST2, ALICE, BOB, GROUP = 1, 2, 3, 11, 12, -1001
 
 
 def user(uid, un):
@@ -26,14 +26,14 @@ class Harness:
         self.svc = Service(DB(":memory:"), StatDB(), OWNER)
         self.app = bot.build_app("123456:TEST", self.svc)
         self.sent = []                                   # (chat_id, text)
-        self.user_data = {}
+        self.user_data = self.app.user_data            # same dict the real handlers use
 
         async def send_message(chat_id, text, **kw):
             self.sent.append((chat_id, text))
-        self.bot = NS(send_message=send_message, set_my_commands=AsyncMock())
+        self.bot = NS(send_message=send_message, set_my_commands=AsyncMock(), username="TestStatBot")
 
     def ctx(self, uid, args=()):
-        ud = self.user_data.setdefault(uid, {})
+        ud = self.user_data[uid]
         return NS(application=self.app, bot=self.bot, args=list(args), user_data=ud)
 
     def msg(self, uid, un, text="", chat_type="private", chat_id=None):
@@ -44,7 +44,8 @@ class Harness:
 
     def click(self, uid, un, data):
         m = NS(reply_text=AsyncMock())
-        q = NS(data=data, from_user=user(uid, un), message=m, answer=AsyncMock(), edit_message_text=AsyncMock())
+        q = NS(data=data, from_user=user(uid, un), message=m, answer=AsyncMock(), edit_message_text=AsyncMock(),
+                 edit_message_reply_markup=AsyncMock())
         return NS(effective_user=q.from_user, effective_chat=NS(type="private", id=uid), effective_message=m,
                   message=m, callback_query=q), q, m
 
@@ -61,93 +62,363 @@ class Harness:
     async def type_text(self, uid, un, text):
         upd, m = self.msg(uid, un, text)
         await bot.on_text(upd, self.ctx(uid))
+        return m.reply_text.call_args[0][0] if m.reply_text.call_args else None
 
-    async def add_player(self, uid, un, team_id, ds_idx, search, name, year):
-        await self.press(bot.cb_squad, uid, un, f"sq:add:{team_id}:{ds_idx}")
+    async def add_player(self, uid, un, team_id, search, name):
+        await self.press(bot.cb_squad, uid, un, f"sq:add:{team_id}")
         await self.type_text(uid, un, search)
         cands = self.user_data[uid]["search"]["cands"]
         await self.press(bot.cb_squad, uid, un, f"sq:pl:{cands.index(name)}")
-        await self.press(bot.cb_squad, uid, un, f"sq:yr:{year}")
+
+    async def pick(self, uid, un, mid, team, svc):
+        """Two taps like a real user: the player button, then a year button."""
+        need = svc.next_need(mid, team)
+        e = svc.eligible(mid, team)[0]
+        await self.press(bot.cb_pick_player, uid, un, f"pk:{mid}:{team}:{e['id']}")
+        year = svc.allowed_years(mid, team, need[2].dataset, e["player"])[0]
+        await self.press(bot.cb_pick_year, uid, un, f"py:{mid}:{team}:{e['id']}:{year}")
 
 
 def test_whole_tournament_through_handlers():
     async def run():
         h = Harness()
-        for uid, un in ((OWNER, "own"), (HOST, "host"), (ALICE, "alice"), (BOB, "bob")):
+        for uid, un in ((OWNER, "own"), (HOST, "host"), (HOST2, "host2"), (ALICE, "alice"), (BOB, "bob")):
             await h.cmd(bot.start, uid, un)
-        assert "now a host" in await h.cmd(bot.addhost, OWNER, "own", "@host")
-        assert "Only the owner" in await h.cmd(bot.addhost, ALICE, "alice", "@bob")
-        assert "created" in await h.cmd(bot.newtournament, HOST, "host", "Test", "Cup")
-        assert "added" in await h.cmd(bot.addteam, HOST, "host", "1", "@alice", "Alpha")
-        assert "added" in await h.cmd(bot.addteam, HOST, "host", "1", "@bob", "Beta")
-        assert "will now receive" in await h.cmd(bot.linkgroup, HOST, "host", "1", chat_type="supergroup", chat_id=GROUP)
-        assert "not the host" in await h.cmd(bot.linkgroup, ALICE, "alice", "1", chat_type="supergroup", chat_id=GROUP)
+        assert "Only the owner creates" in await h.cmd(bot.newtournament, HOST, "host", "Nope")
+        await h.cmd(bot.newtournament, OWNER, "own", "Test", "Cup")                 # asks for a format
+        q, m = await h.press(bot.cb_newtournament, OWNER, "own", "nt:0")           # IPL Classic
+        assert "created" in m.reply_text.call_args[0][0]
 
-        # squads: ids 1 (alice) and 2 (bob); dataset idx 0 = batters, 1 = bowlers
-        for uid, un, team, bats, bowls in (
-            (ALICE, "alice", 1, [("kohli", "V Kohli", 2016), ("gill", "Shubman Gill", 2023), ("rashid", "Rashid Khan", 2022)],
-             [("bravo", "DJ Bravo", 2013), ("harshal patel", "HV Patel", 2021)]),
-            (BOB, "bob", 2, [("buttler", "JC Buttler", 2022), ("warner", "DA Warner", 2016), ("rohit sharma", "RG Sharma", 2013)],
-             [("yuzvendra chahal", "YS Chahal", 2023), ("jasprit bumrah", "JJ Bumrah", 2020)]),
+        # hosts are assigned per tournament; a host can add a co-host
+        assert "not a host" in await h.cmd(bot.addhost, ALICE, "alice", "1", "@bob")
+        assert "now a host" in await h.cmd(bot.addhost, OWNER, "own", "1", "@host")
+        assert "now a host" in await h.cmd(bot.addhost, HOST, "host", "1", "@host2")
+        assert "host2" in await h.cmd(bot.hosts, HOST, "host", "1")
+        assert "no longer" in await h.cmd(bot.removehost, HOST, "host", "1", "@host2")
+        await h.cmd(bot.addhost, HOST, "host", "1", "@host2")
+        assert "added" in await h.cmd(bot.addteam, HOST, "host", "1", "@alice", "Alpha")
+        assert "added" in await h.cmd(bot.addteam, HOST2, "host2", "1", "@bob", "Beta")   # a co-host works too
+        assert "will now receive" in await h.cmd(bot.linkgroup, HOST, "host", "1", chat_type="supergroup", chat_id=GROUP)
+        assert "not a host" in await h.cmd(bot.linkgroup, ALICE, "alice", "1", chat_type="supergroup", chat_id=GROUP)
+
+        for uid, un, team, players in (
+            (ALICE, "alice", 1, [("kohli", "V Kohli"), ("shubman gill", "Shubman Gill"), ("rashid khan", "Rashid Khan"),
+                                 ("dwayne bravo", "DJ Bravo"), ("harshal patel", "HV Patel")]),
+            (BOB, "bob", 2, [("buttler", "JC Buttler"), ("david warner", "DA Warner"), ("rohit sharma", "RG Sharma"),
+                             ("yuzvendra chahal", "YS Chahal"), ("jasprit bumrah", "JJ Bumrah")]),
         ):
-            for s_, n, y in bats:
-                await h.add_player(uid, un, team, 0, s_, n, y)
-            for s_, n, y in bowls:
-                await h.add_player(uid, un, team, 1, s_, n, y)
+            for s_, n in players:
+                await h.add_player(uid, un, team, s_, n)
             q, m = await h.press(bot.cb_squad, uid, un, f"sq:submit:{team}")
             assert "submitted" in q.edit_message_text.call_args[0][0]
+        assert any(c in (HOST, HOST2) and "submitted its squad" in t for c, t in h.sent)   # every host is told
 
-        # fixture + start
-        await h.press(bot.cb_fixture_a, HOST, "host", "fa:1:1")
-        q, _ = await h.press(bot.cb_fixture_b, HOST, "host", "fb:1:1:2")
+        await h.press(bot.cb_fixture_a, HOST2, "host2", "fa:1:1")
+        q, _ = await h.press(bot.cb_fixture_b, HOST2, "host2", "fb:1:1:2")
         assert "Match 1" in q.edit_message_text.call_args[0][0]
         assert "started" in await h.cmd(bot.startmatch, HOST, "host", "1")
 
-        # both owners press buttons until the bot has what it needs
         svc = h.svc
-        for _ in range(20):
+        for _ in range(30):
             progressed = False
             for uid, un, team in ((ALICE, "alice", 1), (BOB, "bob", 2)):
                 if svc.match(1)["status"] in ("picking", "tiebreak_picking") and svc.next_need(1, team):
-                    sid = svc.eligible(1, team)[0]["id"]
-                    await h.press(bot.cb_pick, uid, un, f"pk:1:{team}:{sid}")
+                    await h.pick(uid, un, 1, team, svc)
                     progressed = True
             if not progressed:
                 break
         assert svc.match(1)["status"] == "done"
         group_text = "\n".join(t for c, t in h.sent if c == GROUP)
-        assert "Players sent by Alpha" in group_text and "BATTING LEG" in group_text and "BOWLING LEG" in group_text
+        assert "Players sent by Alpha" in group_text and "BATTING ROUND" in group_text
         assert "Alpha" in await h.cmd(bot.table, ALICE, "alice", "1")
-        # someone else's buttons are refused
-        q, m = await h.press(bot.cb_pick, BOB, "bob", "pk:1:1:1")
+        q, m = await h.press(bot.cb_pick_player, BOB, "bob", "pk:1:1:1")
         assert "another team owner" in m.reply_text.call_args[0][0]
     asyncio.run(run())
 
 
-def test_stuck_year_limit_warns_host():
-    """If year limits leave a team with nobody to pick, the host is warned and the owner told."""
+def test_stuck_year_limit_warns_all_hosts():
+    """If year limits leave a team with nobody to pick, every host is warned and the owner is told."""
+    async def run():
+        h = Harness()
+        svc = h.svc
+        for uid, un in ((OWNER, "own"), (HOST, "host"), (HOST2, "host2"), (ALICE, "alice"), (BOB, "bob")):
+            svc.upsert_user(uid, un, un)
+        tid = svc.create_tournament("T", OWNER, "ipl_classic.json")
+        svc.add_tournament_host(tid, HOST)
+        svc.add_tournament_host(tid, HOST2)
+        ta, tb = svc.add_team(tid, "A", ALICE), svc.add_team(tid, "B", BOB)
+        for team in (ta, tb):
+            for n in ("SE Marsh", "AB Dinda"):
+                svc.add_to_squad(team, n)
+            svc.set_locked(team, True)
+        svc.set_setting(tid, "maxyear_tourn", "1")
+        m0 = svc.create_match(tid, ta, tb)
+        i = 0
+        for pl in ("SE Marsh", "AB Dinda"):                 # every season of both players already used
+            for ds in ("ipl_batters", "ipl_bowlers"):
+                for y in svc.stats.years_for(ds, pl):
+                    svc.db.run("INSERT OR IGNORE INTO picks VALUES(?,?,?,?,?,?,?)", m0, ta, 99, i, ds, pl, y)
+                    i += 1
+        mid = svc.create_match(tid, ta, tb)
+        svc.db.run("UPDATE matches SET status='picking' WHERE id=?", mid)
+        assert svc.eligible(mid, ta) == []
+        await bot.send_pick_prompt(h.ctx(HOST), mid, ta)
+        for host in (HOST, HOST2):
+            assert any(c == host and "no eligible players" in t for c, t in h.sent)
+    asyncio.run(run())
+
+
+async def _single_match_round(h, svc, mid, names):
+    """Both players answer prompts by typing a name, tapping the player, tapping a season."""
+    for _ in range(30):
+        if svc.match(mid)["status"] not in ("picking", "tiebreak_picking"):
+            return
+        moved = False
+        for uid, un, team in ((ALICE, "alice", None), (BOB, "bob", None)):
+            m = svc.match(mid)
+            team = next(t for t in (m["team_a"], m["team_b"]) if svc.team(t)["owner_id"] == uid)
+            need = svc.next_need(mid, team)
+            if not need:
+                continue
+            name = names[un][need[2].dataset].pop(0)
+            await h.type_text(uid, un, name)
+            await h.press(bot.cb_free_player, uid, un, "sp:0")
+            player = h.user_data[uid]["sm_pending"]["player"]
+            year = svc.free_allowed_years(mid, team, player)[0]
+            await h.press(bot.cb_free_year, uid, un, f"sy:{year}")
+            moved = True
+        if not moved:
+            return
+
+
+def test_format_builder_rounds_then_tournament_then_single_match():
     async def run():
         h = Harness()
         svc = h.svc
         for uid, un in ((OWNER, "own"), (HOST, "host"), (ALICE, "alice"), (BOB, "bob")):
-            svc.upsert_user(uid, un, un)
-        svc.add_host(HOST)
-        tid = svc.create_tournament("T", HOST, "ipl_classic.json")
-        ta, tb = svc.add_team(tid, "A", ALICE), svc.add_team(tid, "B", BOB)
-        for team in (ta, tb):                      # every entry is from 2016 -> second pick is impossible
-            for n in ("V Kohli", "DA Warner"):
-                svc.add_to_squad(team, "ipl_batters", n, 2016)
-        for team in (ta, tb):
-            for n in ("SL Malinga", "A Mishra"):
-                try:
-                    svc.add_to_squad(team, "ipl_bowlers", n, 2016)
-                except Exception:
-                    pass
-            svc.set_locked(team, True)
-        mid = svc.create_match(tid, ta, tb)
-        svc.db.run("UPDATE matches SET status='picking' WHERE id=?", mid)
-        await bot.send_pick_prompt(h.ctx(HOST), mid, ta)
-        await h.press(bot.cb_pick, ALICE, "alice", f"pk:{mid}:{ta}:{svc.eligible(mid, ta)[0]['id']}")
-        texts = [t for c, t in h.sent if c == HOST]
-        assert any("no eligible players" in t for t in texts)
+            await h.cmd(bot.start, uid, un)
+        assert "Only owners and hosts" in await h.cmd(bot.newformat, ALICE, "alice")
+        t0 = svc.create_tournament("First", OWNER, "ipl_classic.json")
+        svc.add_tournament_host(t0, HOST)
+
+        # ---- a host builds: Round 1 = batters + bowlers combined, then two tie-break rounds ----
+        await h.cmd(bot.newformat, HOST, "host")
+        await h.type_text(HOST, "host", "Duel")                        # format name
+        await h.type_text(HOST, "host", "Main round")                  # round name
+        await h.press(bot.cb_fw, HOST, "host", "fw:ds:0")              # batters
+        await h.press(bot.cb_fw, HOST, "host", "fw:pp:1")
+        await h.press(bot.cb_fw, HOST, "host", "fw:tog:0")             # Runs
+        await h.press(bot.cb_fw, HOST, "host", "fw:tog:2")             # Strike rate
+        await h.press(bot.cb_fw, HOST, "host", "fw:cdone")
+        await h.press(bot.cb_fw, HOST, "host", "fw:addcomp")           # second comparison in the SAME round
+        await h.press(bot.cb_fw, HOST, "host", "fw:ds:1")              # bowlers
+        await h.press(bot.cb_fw, HOST, "host", "fw:pp:2")
+        await h.press(bot.cb_fw, HOST, "host", "fw:tog:0")             # Wickets
+        await h.press(bot.cb_fw, HOST, "host", "fw:cdone")
+        await h.press(bot.cb_fw, HOST, "host", "fw:rounddone")
+        await h.press(bot.cb_fw, HOST, "host", "fw:addround")          # round 2 (only if round 1 is tied): 1 batter
+        await h.type_text(HOST, "host", "Decider")                     # the host names it
+        await h.press(bot.cb_fw, HOST, "host", "fw:ds:0")
+        await h.press(bot.cb_fw, HOST, "host", "fw:pp:1")
+        await h.press(bot.cb_fw, HOST, "host", "fw:tog:3")             # High score
+        await h.press(bot.cb_fw, HOST, "host", "fw:cdone")
+        await h.press(bot.cb_fw, HOST, "host", "fw:rounddone")
+        await h.press(bot.cb_fw, HOST, "host", "fw:repeat")            # same again as round 3
+        await h.type_text(HOST, "host", "Final decider")
+        await h.press(bot.cb_fw, HOST, "host", "fw:rounddone")
+        await h.press(bot.cb_fw, HOST, "host", "fw:finish")
+        q, _ = await h.press(bot.cb_fw, HOST, "host", "fw:yl:2")
+        assert "revealed" in q.edit_message_text.call_args[0][0]          # 3 rounds -> asks when to reveal tied rounds
+        q, _ = await h.press(bot.cb_fw, HOST, "host", "fw:rv:at_end")
+        assert "saved" in q.edit_message_text.call_args[0][0] and "only at the end of the match" in q.edit_message_text.call_args[0][0]
+        ref = next(r for r, label in svc.list_formats(HOST) if "Duel" in label)
+        fmt = svc.format_by_ref(ref)
+        assert [(r.name, len(r.components)) for r in fmt.rounds] == [
+            ("Main round", 2), ("Decider", 1), ("Final decider", 1)]
+        assert [c.stat for c in fmt.rounds[0].components[0].criteria] == ["Runs", "SR"]
+        assert fmt.rounds[0].components[1].picks_per_team == 2 and fmt.defaults["max_year_match"] == 2
+        assert fmt.reveal == "at_end"
+        assert [f for f in svc.list_formats(ALICE) if f[0].startswith("db:")] == []        # private to the builder
+        assert any(r == ref and "by @host" in label for r, label in svc.list_formats(OWNER))   # owner can use it
+
+        # ---- the owner makes a tournament with it ----
+        await h.cmd(bot.newtournament, OWNER, "own", "Duel", "Cup")
+        idx = [r for r, _ in svc.list_formats(OWNER)].index(ref)
+        q, m = await h.press(bot.cb_newtournament, OWNER, "own", f"nt:{idx}")
+        assert "Main round" in m.reply_text.call_args[0][0] and "only if the previous round is tied" in m.reply_text.call_args[0][0]
+        assert svc.tournament(2)["format_file"] == ref
+
+        # ---- single match with the combined-round built-in format ----
+        await h.cmd(bot.match_cmd, ALICE, "alice", chat_type="supergroup", chat_id=GROUP)
+        assert "Use /match inside the group" in await h.cmd(bot.match_cmd, ALICE, "alice")
+        fmts = [r for r, _ in svc.list_formats(ALICE)]
+        await h.press(bot.cb_sm, ALICE, "alice", f"sm:fmt:{fmts.index('ipl_combined.json')}")
+        await h.press(bot.cb_sm, ALICE, "alice", "sm:open")
+        posts = [t for c, t in h.sent if c == GROUP and "challenges" in t]
+        assert posts and "IPL Combined Rounds" in posts[0] and "only if the previous round is tied" in posts[0]
+        tid = svc.db.one("SELECT tournament_id FROM challenges")["tournament_id"]
+        assert [t["id"] for t in svc.tournaments_for_host(OWNER)] == [t0, 2]     # single matches aren't tournaments
+
+        _, m = await h.press(bot.cb_accept, ALICE, "alice", f"sj:{tid}")
+        assert "can't accept your own" in m.reply_text.call_args[0][0]
+        await h.press(bot.cb_accept, BOB, "bob", f"sj:{tid}")
+        mid = svc.matches_of(tid)[0]["id"]
+        names = {"alice": {"ipl_batters": ["kohli", "gill", "dhoni", "rahul", "kohli", "gill"],
+                           "ipl_bowlers": ["bumrah", "chahal", "bumrah", "chahal"]},
+                 "bob": {"ipl_batters": ["buttler", "warner", "rohit sharma", "pant", "buttler", "warner"],
+                         "ipl_bowlers": ["bravo", "harshal patel", "bravo", "harshal patel"]}}
+        await _single_match_round(h, svc, mid, names)
+        assert svc.match(mid)["status"] == "done"
+        group_text = "\n".join(t for c, t in h.sent if c == GROUP)
+        assert "Players sent by Alice" in group_text and "MAIN ROUND" in group_text
+        assert "🔹 Batters" in group_text and "🔹 Bowlers" in group_text
+        assert svc.challenge(tid)["status"] == "done"
+    asyncio.run(run())
+
+
+def test_invited_only_and_cancel():
+    async def run():
+        h = Harness()
+        svc = h.svc
+        for uid, un in ((OWNER, "own"), (ALICE, "alice"), (BOB, "bob"), (13, "carol")):
+            await h.cmd(bot.start, uid, un)
+        await h.cmd(bot.match_cmd, ALICE, "alice", chat_type="supergroup", chat_id=GROUP)
+        await h.press(bot.cb_sm, ALICE, "alice", "sm:fmt:0")
+        await h.press(bot.cb_sm, ALICE, "alice", "sm:inv")
+        reply = await h.type_text(ALICE, "alice", "@nobodyhere")
+        assert "don't know" in reply
+        await h.type_text(ALICE, "alice", "@bob")
+        tid = svc.db.one("SELECT tournament_id FROM challenges")["tournament_id"]
+        _, m = await h.press(bot.cb_accept, 13, "carol", f"sj:{tid}")
+        assert "is for @bob" in m.reply_text.call_args[0][0]
+        await h.press(bot.cb_cancel_challenge, ALICE, "alice", f"sc:{tid}")
+        _, m = await h.press(bot.cb_accept, BOB, "bob", f"sj:{tid}")
+        assert "no longer open" in m.reply_text.call_args[0][0]
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------- new in v7
+def _buttons(q):
+    """Flat list of (text, callback_data) from the last keyboard the bot put on a message."""
+    kb = q.edit_message_text.call_args.kwargs["reply_markup"]
+    return [(b.text, b.callback_data) for row in kb.inline_keyboard for b in row]
+
+
+def test_builder_undo_discard_delete_cancel():
+    async def run():
+        h = Harness()
+        svc = h.svc
+        for uid, un in ((OWNER, "own"), (HOST, "host")):
+            await h.cmd(bot.start, uid, un)
+        t = svc.create_tournament("T", OWNER, "ipl_classic.json")
+        svc.add_tournament_host(t, HOST)
+        P = lambda data: h.press(bot.cb_fw, HOST, "host", data)
+
+        await h.cmd(bot.newformat, HOST, "host")
+        await h.type_text(HOST, "host", "Messy")
+        await h.type_text(HOST, "host", "Round A")
+        # comparison 1: go back from the stats screen, then discard it altogether
+        await P("fw:ds:0"); await P("fw:pp:2"); await P("fw:tog:0")
+        q, _ = await P("fw:sback")                                   # back to 'how many players'
+        assert "how many players" in q.edit_message_text.call_args[0][0]
+        await P("fw:pp:1"); await P("fw:cdiscard")                   # nothing left -> asks for the round name again? no: round discarded
+        assert h.user_data[HOST]["fb"]["cur_round"] is None and h.user_data[HOST]["fb"]["rounds"] == []
+        # build Round A properly: batters + bowlers, then undo the bowlers
+        await h.type_text(HOST, "host", "Round A")
+        await P("fw:ds:0"); await P("fw:pp:1"); await P("fw:tog:0"); await P("fw:cdone")
+        await P("fw:addcomp"); await P("fw:ds:1"); await P("fw:pp:1"); await P("fw:tog:0"); await P("fw:cdone")
+        fb = h.user_data[HOST]["fb"]
+        assert len(fb["cur_round"]["components"]) == 2
+        q, _ = await P("fw:undocomp")                                # undo the bowlers
+        assert len(fb["cur_round"]["components"]) == 1 and "Batters" in q.edit_message_text.call_args[0][0]
+        await P("fw:rounddone")
+        # add a second normal round and a tie-break round, then delete / undo
+        await P("fw:addround")
+        await h.type_text(HOST, "host", "Round B")
+        await P("fw:ds:0"); await P("fw:pp:1"); await P("fw:tog:1"); await P("fw:cdone"); await P("fw:rounddone")
+        await P("fw:addround"); await h.type_text(HOST, "host", "Decider")
+        await P("fw:ds:0"); await P("fw:pp:1"); await P("fw:tog:0"); await P("fw:cdone"); await P("fw:rounddone")
+        assert [r["name"] for r in fb["rounds"]] == ["Round A", "Round B", "Decider"]
+        await P("fw:undoround")                                      # removes the tie-break round
+        assert [r["name"] for r in fb["rounds"]] == ["Round A", "Round B"]
+        q, _ = await P("fw:delround")
+        assert ("🗑 1. Round A", "fw:del:0") in _buttons(q)
+        await P("fw:del:0")                                          # delete the first round
+        assert [r["name"] for r in fb["rounds"]] == ["Round B"]
+        q, _ = await P("fw:cancel")
+        assert "fb" not in h.user_data[HOST] and "Cancelled" in q.edit_message_text.call_args[0][0]
+        assert [f for f in svc.list_formats(HOST) if f[0].startswith("db:")] == []       # nothing was saved
+    asyncio.run(run())
+
+
+def test_blocked_seasons_are_shown_with_a_reason_and_roles_are_separate():
+    async def run():
+        h = Harness()
+        svc = h.svc
+        for uid, un in ((ALICE, "alice"), (BOB, "bob")):
+            await h.cmd(bot.start, uid, un)
+        spec = {"name": "Mix", "defaults": {"max_year_match": 1}, "rounds": [{"name": "R", "components": [
+            {"name": "Batters", "dataset": "ipl_batters", "picks_per_team": 2,
+             "criteria": [{"stat": "Runs", "label": "Runs", "better": "high", "decimals": 0}]},
+            {"name": "Bowlers", "dataset": "ipl_bowlers", "picks_per_team": 1,
+             "criteria": [{"stat": "Wkts", "label": "Wickets", "better": "high", "decimals": 0}]}]}]}
+        tid = svc.create_challenge(ALICE, GROUP, "G", svc.save_format(ALICE, spec), None)
+        mid = svc.accept_challenge(tid, BOB)
+        a = svc.match(mid)["team_a"]
+        await bot.send_free_prompt(h.ctx(ALICE), mid, a)
+
+        async def choose(name):
+            await h.type_text(ALICE, "alice", name)
+            idx = h.user_data[ALICE]["sm_cands"]["cands"].index(name)
+            q, _ = await h.press(bot.cb_free_player, ALICE, "alice", f"sp:{idx}")
+            return [t for t, _ in _buttons(q)]
+
+        await choose("V Kohli")
+        await h.press(bot.cb_free_year, ALICE, "alice", "sy:2026")           # batter 1: Kohli 2026
+        labels = await choose("SP Narine")                                    # batter 2: another player, same year is fine
+        assert "2026" in labels and not any(l.startswith("🚫") for l in labels)
+        await h.press(bot.cb_free_year, ALICE, "alice", "sy:2024")
+        # the bowling comparison: Narine 2024 as a BOWLER is a different thing from his batting 2024, so it is open
+        labels = await choose("SP Narine")
+        assert "2024" in labels and not any(l.startswith("🚫") for l in labels)
+        await h.press(bot.cb_free_year, ALICE, "alice", "sy:2024")
+        assert svc.next_need(mid, a) is None
+
+        # a second match: picking the SAME batter-season twice is the one thing that is blocked
+        tid2 = svc.create_challenge(ALICE, GROUP, "G", svc.save_format(ALICE, spec), None)
+        mid2 = svc.accept_challenge(tid2, BOB)
+        a2 = svc.match(mid2)["team_a"]
+        await bot.send_free_prompt(h.ctx(ALICE), mid2, a2)
+        await choose("V Kohli")
+        await h.press(bot.cb_free_year, ALICE, "alice", "sy:2026")
+        labels = await choose("V Kohli")                                      # Kohli again as the 2nd batter
+        assert "🚫2026" in labels and "2025" in labels
+        _, m = await h.press(bot.cb_year_blocked, ALICE, "alice", f"yn:{mid2}:{a2}:2026")
+        assert "V Kohli 2026 as a batter was already used 1x in this match" in m.reply_text.call_args[0][0]
+    asyncio.run(run())
+
+
+def test_myformats_delete_flow():
+    async def run():
+        h = Harness()
+        svc = h.svc
+        await h.cmd(bot.start, ALICE, "alice")
+        ref = svc.save_format(ALICE, {"name": "Mine", "defaults": {"max_year_match": 1}, "rounds": [
+            {"name": "R", "when": "always", "components": [{"name": "Batters", "dataset": "ipl_batters",
+             "picks_per_team": 1, "criteria": [{"stat": "Runs", "label": "Runs", "better": "high", "decimals": 0}]}]}]})
+        assert await h.cmd(bot.myformats, ALICE, "alice") == "Your saved formats (tap one to delete it):"
+        q, _ = await h.press(bot.cb_format_delete, ALICE, "alice", f"fd:{ref}")
+        assert "Deleted 'Mine'" in q.edit_message_text.call_args[0][0]
+        assert "haven't built any" in await h.cmd(bot.myformats, ALICE, "alice")
+    asyncio.run(run())
+
+
+def test_owner_deletes_a_builtin_format_via_buttons():
+    async def run():
+        h = Harness()
+        await h.cmd(bot.start, OWNER, "own")
+        await h.cmd(bot.myformats, OWNER, "own")
+        q, _ = await h.press(bot.cb_format_delete, OWNER, "own", "fd:ipl_classic.json")
+        assert "Deleted" in q.edit_message_text.call_args[0][0]
+        assert "ipl_classic.json" not in [r for r, _ in h.svc.list_formats(OWNER)]
     asyncio.run(run())

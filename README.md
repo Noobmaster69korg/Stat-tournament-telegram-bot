@@ -3,26 +3,60 @@
 Cricket "stat battle" tournaments. Team owners DM the bot their picks (player + year); the bot
 compares stats and posts the results, round by round, in every group linked to the tournament.
 
-Roles: **Owner** (you) -> **Hosts** (one per tournament) -> **Team owners**.
+Roles: **Owner** (you) -> **Hosts** (assigned per tournament; a tournament can have several) -> **Team owners**.
 
 ## Run it on your PC
 1. `pip install -r requirements.txt`
 2. Copy `.env.example` to `.env` and fill in `BOT_TOKEN` (from @BotFather) and `OWNER_ID` (from @userinfobot)
 3. `python run_bot.py`  (leave the window open; Ctrl+C stops it)
 
-## How a tournament runs
+## Formats: rounds and comparisons
+A format is a list of **rounds**, played in order. A round has one or more **comparisons** (e.g. batters AND
+bowlers), each with its own data, number of picks per team and stats. Every stat won = 1 point, and a round's
+result is the combined points of its comparisons.
+
+**The match ends as soon as a round is not tied** (more points in that round wins). If a round is tied, the next
+round is played, and so on for as many rounds as the format has. If the last round is tied too, the match is tied.
+**Revealing tied rounds** (chosen by the format maker, only asked for formats with 2+ rounds): when a round is
+tied and the match goes on, its players are either shown right away, or kept hidden and shown together with
+everything else when the match ends (the public message then only says the round ended level). In a format file
+this is `"reveal": "each_round"` (default) or `"reveal": "at_end"`.
+Only round 1 is picked up front; later rounds are picked when they are needed. You name every round yourself.
+Built-ins: `formats/ipl_classic.json`, `formats/ipl_combined.json`. Build your own with `/newformat` (hosts) or
+during `/match` (anyone).
+
+**Builder controls**: undo last comparison, discard the round, undo last round, delete any round,
+back on the stats screen, cancel everything. `/myformats` lists your saved formats so you can delete them
+(not while a tournament or live match uses them). The owner sees every format there, built-ins included.
+
+**Year limits** count each team's use of one *player + season + data type*. With a limit of 1, Kohli 2026 as a
+batter can be used once per match (every round, including rounds played after a tie). Another batter's 2026, or
+Kohli 2026 as a bowler, are separate and stay open. Blocked seasons stay visible as 🚫 (tap for the reason).
+
+## Single friendly match (anyone)
+1. In a group that has the bot: `/match`
+2. The bot DMs you: pick a format (built-in or one you built) or build your own with buttons
+3. Choose an open challenge or invite an @username (they must have pressed /start in the bot's DM)
+4. The bot posts the challenge in the group; the opponent taps Accept
+5. Both players get a DM: type a player's name, tap the match, tap a season. No squads needed.
+6. The bot posts the match in the group, round by round. `/cancel` stops a setup you're in the middle of.
+
+## Tournaments and hosts
 1. Everyone opens the bot in DM and presses /start (the bot can only DM people who did this)
-2. Owner: `/addhost @username`
-3. Host: `/newtournament Champions Trophy 4.0` -> note the tournament id
+2. Owner: `/newtournament Champions Trophy 4.0` (choose a format) -> note the tournament id
+3. Owner: `/addhost 1 @username` for each host of that tournament (hosts can add co-hosts the same way;
+   `/removehost 1 @username`, `/hosts 1`). Hosts only manage the tournaments they're assigned to.
 4. Host: `/addteam 1 @owner Team Name` for each team
 5. Host: add the bot to the group(s), then run `/linkgroup 1` inside each group
-6. Team owners: `/squad` in DM -> add players (type a name, tap the player, tap the year) -> Submit
+6. Team owners: `/squad` in DM -> add players (type a name, tap the player) -> Submit.
+   A squad holds PLAYERS: every season of a squad player can be picked later.
 7. Host: `/fixture 1` (buttons) then `/startmatch <match id>`
-8. Both owners get DM buttons for each leg. When both finish, the bot posts the match in the groups.
-   A tied match goes to the Super Over (picks via DM again). `/table 1` shows standings.
+8. Both owners get DM buttons for each comparison: tap a squad player, then tap a season (year limits apply
+   to the season). When both finish, the bot posts the match in the groups. A tied round goes to the next
+   round (picks via DM again), and so on until a round is decided. `/table 1` shows standings.
 
 Settings (`/settings 1`): `maxyear_match`, `maxyear_tourn` (how many times a team may use one year;
-0 = no limit), `squad_size`, `win_pts`, `tie_pts`. The Super Over ignores year limits.
+0 = no limit), `squad_size`, `win_pts`, `tie_pts`.
 
 ## Project layout
 - `statbot/service.py` all rules (tested offline) - `statbot/bot.py` Telegram handlers

@@ -1,63 +1,69 @@
-"""Turn results into chat text in the same style as your manual matches."""
+"""Turn results into chat text. Plain text, short lines, one stat per line."""
 from __future__ import annotations
 
-from .engine import CriterionResult, LegResult, RoundResult
+from .engine import DuelResult, MatchFormat, RoundResult
 
-WIN, LOSE = "🌟", "🥚"
+WIN, LOSE, DRAW = "🌟", "🥚", "🤝"
+LINE = "━━━━━━━━━━━━━━"
 
 
-def _fmt(cr: CriterionResult, v: float | None) -> str:
+def _fmt(cr, v: float | None) -> str:
     return "-" if v is None else f"{v:.{cr.criterion.decimals}f}"
 
 
-def render_round(r: RoundResult, a_team: str, b_team: str) -> str:
-    lines = [f"{r.a.player} {r.a.year} vs {r.b.player} {r.b.year}"]
+def render_duel(r: DuelResult) -> str:
+    lines = [f"🏏 {r.a.player} {r.a.year}  vs  {r.b.player} {r.b.year}", ""]
     for cr in r.results:
-        a_mark = WIN if cr.winner == "A" else (LOSE if cr.winner == "B" else "🤝")
-        b_mark = WIN if cr.winner == "B" else (LOSE if cr.winner == "A" else "🤝")
-        lines += [f"{cr.criterion.label}:", f"{a_mark}{_fmt(cr, cr.a_value)} vs {_fmt(cr, cr.b_value)}{b_mark}"]
+        a_mark = WIN if cr.winner == "A" else (LOSE if cr.winner == "B" else DRAW)
+        b_mark = WIN if cr.winner == "B" else (LOSE if cr.winner == "A" else DRAW)
+        lines.append(f"{cr.criterion.label}:  {a_mark} {_fmt(cr, cr.a_value)}  vs  {_fmt(cr, cr.b_value)} {b_mark}")
     a, b = r.a_pts, r.b_pts
+    lines.append("")
     if a == b:
-        lines.append(f"Drawn {a}-{b}.")
+        lines.append(f"➡️ Drawn {a}-{b}")
     else:
-        w, l, hi, lo = (r.a, r.b, a, b) if a > b else (r.b, r.a, b, a)
-        lines.append(f"{w.player} beats {l.player} {hi}-{lo}.")
+        w, hi, lo = (r.a, a, b) if a > b else (r.b, b, a)
+        lines.append(f"➡️ {w.player} wins {hi}-{lo}")
     return "\n".join(lines)
 
 
-def render_leg(lr: LegResult, a_team: str, b_team: str, score_before: tuple[int, int] = (0, 0)) -> str:
-    out = [f"{lr.leg.name}"]
-    out += [render_round(r, a_team, b_team) + "\n" for r in lr.rounds]
-    ta, tb = score_before[0] + lr.a_pts, score_before[1] + lr.b_pts
-    out.append(f"{a_team} {lr.a_pts}-{lr.b_pts} {b_team} in this leg. Overall: {a_team} {ta}-{tb} {b_team}")
-    return "\n".join(out)
+def picks_announcement(a_team: str, b_team: str, fmt: MatchFormat, round_indexes: list[int],
+                       a_picks: dict[int, list], b_picks: dict[int, list]) -> str:
+    """a_picks / b_picks map a stage index -> that team's picks for the component."""
+    stage_of = {id(c): si for si, (_, c) in enumerate(fmt.stages())}
 
-
-# ---------- full-match story (list of chat messages, sent one by one) ----------
-
-def picks_announcement(a_team, b_team, legs, a_by_stage, b_by_stage) -> str:
-    def block(team, by_stage):
-        lines = [f"Players sent by {team}"]
-        for leg, picks in zip(legs, by_stage):
-            lines.append(f"{leg.name}: " + " and ".join(f"{p.player} {p.year}" for p in picks))
+    def block(team, picks):
+        lines = [f"📋 Players sent by {team}"]
+        for ri in round_indexes:
+            rnd = fmt.rounds[ri]
+            if len(round_indexes) > 1:
+                lines.append(f"\n{rnd.name}")
+            for c in rnd.components:
+                lines.append(f"• {c.name}: " + ", ".join(f"{p.player} {p.year}" for p in picks[stage_of[id(c)]]))
         return "\n".join(lines)
-    return block(a_team, a_by_stage) + "\n\n" + block(b_team, b_by_stage)
+    return block(a_team, a_picks) + "\n\n" + block(b_team, b_picks)
 
 
-def leg_messages(lr: LegResult, a_team: str, b_team: str, before: tuple[int, int]) -> list[str]:
-    """One message per round; the last one also carries the leg summary and running score."""
+def round_messages(rr: RoundResult, a_team: str, b_team: str, before: tuple[int, int],
+                   show_score: bool = True) -> list[str]:
+    """One message per duel. The first has the round heading, the last has the round summary and running score."""
+    multi = len(rr.round.components) > 1
     msgs = []
-    for i, r in enumerate(lr.rounds):
-        text = render_round(r, a_team, b_team)
-        if i == 0:
-            text = f"{lr.leg.name.upper()}\n{text}"
-        msgs.append(text)
-    x, y = lr.a_pts, lr.b_pts
-    ta, tb = before[0] + x, before[1] + y
+    for comp in rr.components:
+        for i, duel in enumerate(comp.duels):
+            text = render_duel(duel)
+            if i == 0 and multi:
+                text = f"🔹 {comp.component.name}\n\n{text}"
+            if not msgs:
+                text = f"{LINE}\n🔥 {rr.round.name.upper()}\n{LINE}\n\n{text}"
+            msgs.append(text)
+    x, y = rr.a_pts, rr.b_pts
     if x == y:
-        summary = f"{lr.leg.name} tied {x}-{y}."
+        summary = f"📊 {rr.round.name} tied {x}-{y}"
     else:
         w, hi, lo = (a_team, x, y) if x > y else (b_team, y, x)
-        summary = f"{w} win the {lr.leg.name} {hi}-{lo}."
-    msgs[-1] += f"\n\n{summary}\nScore: {a_team} {ta}-{tb} {b_team}"
+        summary = f"📊 {w} win the {rr.round.name} {hi}-{lo}"
+    msgs[-1] += f"\n\n{summary}"
+    if show_score:
+        msgs[-1] += f"\n🧮 Score: {a_team} {before[0] + x} - {before[1] + y} {b_team}"
     return msgs

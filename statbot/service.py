@@ -6,12 +6,13 @@ Picks are stored in the DB one at a time, so a restart never loses progress.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import render
 from .db import DB
-from .engine import Leg, MatchFormat, Pick, play_leg
+from .engine import ComponentResult, MatchFormat, Pick, RoundResult, play_component
 from .stats import ROOT, StatDB
 
 SETTINGS = {  # command name -> column
@@ -31,7 +32,7 @@ class UserError(Exception):
 class Outcome:
     messages: list[str] = field(default_factory=list)
     finished: bool = False
-    needs_tiebreak: bool = False
+    needs_tiebreak: bool = False     # an extra round is waiting for picks
 
 
 class Service:
@@ -64,32 +65,160 @@ class Service:
         return int(uid) == self.owner_id
 
     def is_host(self, uid: int) -> bool:
-        return self.is_owner(uid) or self.db.one("SELECT 1 FROM hosts WHERE user_id=?", uid) is not None
+        """Owner, or a host of at least one tournament (used for 'can build formats' and the help text)."""
+        return self.is_owner(uid) or self.db.one(
+            "SELECT 1 FROM tournament_hosts WHERE user_id=?", uid) is not None
 
-    def add_host(self, uid: int) -> None:
-        self.db.run("INSERT OR IGNORE INTO hosts(user_id) VALUES(?)", uid)
+    def is_host_of(self, uid: int, tid: int) -> bool:
+        return self.is_owner(uid) or self.db.one(
+            "SELECT 1 FROM tournament_hosts WHERE tournament_id=? AND user_id=?", tid, uid) is not None
 
-    def remove_host(self, uid: int) -> None:
-        self.db.run("DELETE FROM hosts WHERE user_id=?", uid)
+    def host_ids(self, tid: int) -> list[int]:
+        return [r["user_id"] for r in self.db.all(
+            "SELECT user_id FROM tournament_hosts WHERE tournament_id=? ORDER BY rowid", tid)]
 
-    def list_hosts(self) -> list[int]:
-        return [r["user_id"] for r in self.db.all("SELECT user_id FROM hosts")]
+    def notify_ids(self, tid: int) -> list[int]:
+        """Who to message about a tournament: its hosts, or the owner if it has none yet."""
+        return self.host_ids(tid) or [self.owner_id]
+
+    def add_tournament_host(self, tid: int, uid: int) -> None:
+        self.tournament(tid)
+        self.db.run("INSERT OR IGNORE INTO tournament_hosts(tournament_id,user_id) VALUES(?,?)", tid, uid)
+
+    def remove_tournament_host(self, tid: int, uid: int) -> None:
+        if not self.db.one("SELECT 1 FROM tournament_hosts WHERE tournament_id=? AND user_id=?", tid, uid):
+            raise UserError(f"{self.user_label(uid)} isn't a host of that tournament.")
+        self.db.run("DELETE FROM tournament_hosts WHERE tournament_id=? AND user_id=?", tid, uid)
 
     # ---------------- tournaments ----------------
-    def format_files(self) -> list[str]:
-        return sorted(p.name for p in self.formats_dir.glob("*.json"))
+    # ---------------- formats (built-in files + custom ones saved in the DB) ----------------
+    def list_formats(self, uid: int) -> list[tuple[str, str]]:
+        """[(ref, display name)] of formats this user may use: built-in files + their own custom ones."""
+        out = []
+        hidden = {r["ref"] for r in self.db.all("SELECT ref FROM hidden_formats")}
+        for f in sorted(self.formats_dir.glob("*.json")):
+            if f.name not in hidden:
+                out.append((f.name, MatchFormat.load(f).name))
+        if self.is_owner(uid):   # the owner creates tournaments, so can use formats the hosts built
+            rows = self.db.all("SELECT id, name, owner_id FROM formats ORDER BY id")
+        else:
+            rows = self.db.all("SELECT id, name, owner_id FROM formats WHERE owner_id=? ORDER BY id", uid)
+        for r in rows:
+            by = "" if r["owner_id"] == uid else f" (by {self.user_label(r['owner_id'])})"
+            out.append((f"db:{r['id']}", f"⭐ {r['name']}{by}"))
+        return out
+
+    def format_by_ref(self, ref: str) -> MatchFormat:
+        if ref.startswith("db:"):
+            r = self.db.one("SELECT spec FROM formats WHERE id=?", int(ref[3:]))
+            if not r:
+                raise UserError("That custom format no longer exists.")
+            return MatchFormat.from_dict(json.loads(r["spec"]))
+        path = self.formats_dir / ref
+        if not path.exists():
+            raise UserError(f"Format file {ref} not found.")
+        return MatchFormat.load(path)
 
     def load_format(self, t) -> MatchFormat:
-        return MatchFormat.load(self.formats_dir / t["format_file"])
+        return self.format_by_ref(t["format_file"])
 
-    def create_tournament(self, name: str, host_id: int, format_file: str) -> int:
-        if not self.is_host(host_id):
-            raise UserError("Only hosts can create tournaments.")
-        fmt = MatchFormat.load(self.formats_dir / format_file)
+    def stat_options(self, dataset: str) -> list[tuple[str, dict]]:
+        return list(self.stats.registry[dataset].get("stats", {}).items())
+
+    def validate_format(self, spec: dict) -> None:
+        if not str(spec.get("name", "")).strip():
+            raise UserError("The format needs a name.")
+        if spec.get("reveal", "each_round") not in ("each_round", "at_end"):
+            raise UserError("'reveal' must be 'each_round' or 'at_end'.")
+        rounds = spec.get("rounds") or []
+        if not rounds:
+            raise UserError("The format needs at least one round.")
+        for r in rounds:
+            if not str(r.get("name", "")).strip():
+                raise UserError("Every round needs a name.")
+            comps = r.get("components") or []
+            if not 1 <= len(comps) <= 4:
+                raise UserError(f"'{r['name']}' needs between 1 and 4 comparisons.")
+            for c in comps:
+                if c["dataset"] not in self.stats.frames:
+                    raise UserError(f"Unknown dataset {c['dataset']}.")
+                if not 1 <= int(c["picks_per_team"]) <= 5:
+                    raise UserError("Picks per team must be between 1 and 5.")
+                if not c["criteria"]:
+                    raise UserError(f"'{r['name']}' needs at least one stat to compare.")
+                cols = set(self.stats.frames[c["dataset"]].columns)
+                for k in c["criteria"]:
+                    if k["stat"] not in cols or k.get("better") not in ("high", "low"):
+                        raise UserError(f"Bad stat '{k['stat']}' in '{r['name']}'.")
+
+    def save_format(self, owner_id: int, spec: dict) -> str:
+        self.validate_format(spec)
+        fid = self.db.run("INSERT INTO formats(owner_id,name,spec) VALUES(?,?,?)",
+                          owner_id, spec["name"].strip(), json.dumps(spec))
+        return f"db:{fid}"
+
+    def my_formats(self, uid: int) -> list[tuple[str, str]]:
+        """[(ref, label)] of formats this user may delete. The owner may delete every format, built-ins included."""
+        out = []
+        if self.is_owner(uid):
+            hidden = {r["ref"] for r in self.db.all("SELECT ref FROM hidden_formats")}
+            for f in sorted(self.formats_dir.glob("*.json")):
+                if f.name not in hidden:
+                    out.append((f.name, f"{MatchFormat.load(f).name} (built-in)"))
+            rows = self.db.all("SELECT id, name, owner_id FROM formats ORDER BY id")
+        else:
+            rows = self.db.all("SELECT id, name, owner_id FROM formats WHERE owner_id=? ORDER BY id", uid)
+        for r in rows:
+            by = "" if r["owner_id"] == uid else f" (by {self.user_label(r['owner_id'])})"
+            out.append((f"db:{r['id']}", f"{r['name']}{by}"))
+        return out
+
+    def delete_format(self, uid: int, ref: str) -> str:
+        """Delete a custom format (its owner or the bot owner) or hide a built-in one (bot owner only)."""
+        if ref.startswith("db:"):
+            r = self.db.one("SELECT * FROM formats WHERE id=?", int(ref[3:]))
+            if not r:
+                raise UserError("That format doesn't exist (anymore).")
+            if r["owner_id"] != uid and not self.is_owner(uid):
+                raise UserError("That format isn't yours.")
+            name = r["name"]
+        else:
+            if not self.is_owner(uid):
+                raise UserError("Only the owner can remove the built-in formats.")
+            if not (self.formats_dir / ref).exists():
+                raise UserError("That format doesn't exist (anymore).")
+            name = MatchFormat.load(self.formats_dir / ref).name
+        in_use = self.db.one(
+            "SELECT 1 FROM tournaments t WHERE t.format_file=? AND (t.id NOT IN (SELECT tournament_id FROM challenges) "
+            "OR t.id IN (SELECT tournament_id FROM challenges WHERE status IN ('open','playing')))", ref)
+        if in_use:
+            raise UserError(f"'{name}' is used by a tournament or a match in progress, so it can't be deleted.")
+        if ref.startswith("db:"):
+            self.db.run("DELETE FROM formats WHERE id=?", int(ref[3:]))
+        else:
+            self.db.run("INSERT OR IGNORE INTO hidden_formats(ref) VALUES(?)", ref)
+        return name
+
+    def describe_format(self, fmt: MatchFormat) -> str:
+        lines = []
+        for i, r in enumerate(fmt.rounds):
+            parts = [f"{c.name} ({c.picks_per_team} each: {', '.join(k.label for k in c.criteria)})" for c in r.components]
+            prefix = f"Round {i + 1}" if i == 0 else f"Round {i + 1} (only if the previous round is tied)"
+            lines.append(f"- {prefix} - {r.name}: " + " + ".join(parts))
+        if len(fmt.rounds) > 1:
+            lines.append("Players of a tied round are shown " + (
+                "only at the end of the match." if fmt.reveal == "at_end" else "right after that round."))
+        return "\n".join(lines)
+
+    # ---------------- tournaments ----------------
+    def create_tournament(self, name: str, creator_id: int, format_ref: str) -> int:
+        if not self.is_owner(creator_id):
+            raise UserError("Only the owner creates tournaments (then assigns hosts with /addhost).")
+        fmt = self.format_by_ref(format_ref)
         d = fmt.defaults
         return self.db.run(
             "INSERT INTO tournaments(name,host_id,format_file,max_year_match,max_year_tourn,squad_size) "
-            "VALUES(?,?,?,?,?,?)", name, host_id, format_file,
+            "VALUES(?,?,?,?,?,?)", name, creator_id, format_ref,
             d.get("max_year_match", 1), d.get("max_year_tourn", 0), d.get("squad_size", 15))
 
     def tournament(self, tid: int):
@@ -99,14 +228,16 @@ class Service:
         return t
 
     def tournaments_for_host(self, uid: int):
+        not_single = "id NOT IN (SELECT tournament_id FROM challenges)"
         if self.is_owner(uid):
-            return self.db.all("SELECT * FROM tournaments ORDER BY id")
-        return self.db.all("SELECT * FROM tournaments WHERE host_id=? ORDER BY id", uid)
+            return self.db.all(f"SELECT * FROM tournaments WHERE {not_single} ORDER BY id")
+        return self.db.all(f"SELECT * FROM tournaments WHERE {not_single} AND id IN "
+                           f"(SELECT tournament_id FROM tournament_hosts WHERE user_id=?) ORDER BY id", uid)
 
     def require_host_of(self, uid: int, tid: int):
         t = self.tournament(tid)
-        if not (self.is_owner(uid) or t["host_id"] == uid):
-            raise UserError("You are not the host of that tournament.")
+        if not self.is_host_of(uid, tid):
+            raise UserError("You are not a host of that tournament.")
         return t
 
     def set_setting(self, tid: int, key: str, value: str) -> None:
@@ -147,24 +278,34 @@ class Service:
         self.db.run("UPDATE teams SET locked=? WHERE id=?", int(locked), team_id)
 
     def squad_of(self, team_id: int):
-        return self.db.all("SELECT * FROM squad WHERE team_id=? ORDER BY dataset, player, year", team_id)
+        return self.db.all("SELECT * FROM squad WHERE team_id=? ORDER BY player", team_id)
 
     def dataset_label(self, key: str) -> str:
         return self.stats.registry[key]["label"]
 
-    def add_to_squad(self, team_id: int, dataset: str, player: str, year: int) -> None:
+    def dataset_short(self, key: str) -> str:
+        return self.stats.registry[key].get("short", key)
+
+    def format_datasets(self, tid: int) -> list[str]:
+        fmt = self.load_format(self.tournament(tid))
+        return sorted({c.dataset for _, c in fmt.stages()})
+
+    def player_roles(self, tid: int, player: str) -> str:
+        return ", ".join(self.dataset_short(d) for d in self.stats.datasets_with(player, self.format_datasets(tid)))
+
+    def add_to_squad(self, team_id: int, player: str) -> None:
+        """A squad holds PLAYERS: every season of that player becomes available to pick."""
         team = self.team(team_id)
         if team["locked"]:
             raise UserError("Your squad is submitted and locked. Ask the host to unlock it.")
-        if self.stats.get(dataset, player, year) is None:
-            raise UserError(f"No {self.dataset_label(dataset)} stats for {player} {year}.")
         t = self.tournament(team["tournament_id"])
+        if not self.stats.datasets_with(player, self.format_datasets(t["id"])):
+            raise UserError(f"No stats found for {player} in this tournament's data.")
         if len(self.squad_of(team_id)) >= t["squad_size"]:
-            raise UserError(f"Squad is full ({t['squad_size']} entries).")
-        if self.db.one("SELECT 1 FROM squad WHERE team_id=? AND dataset=? AND player=? AND year=?",
-                       team_id, dataset, player, year):
-            raise UserError("That player-year is already in your squad.")
-        self.db.run("INSERT INTO squad(team_id,dataset,player,year) VALUES(?,?,?,?)", team_id, dataset, player, year)
+            raise UserError(f"Squad is full ({t['squad_size']} players).")
+        if self.db.one("SELECT 1 FROM squad WHERE team_id=? AND player=?", team_id, player):
+            raise UserError(f"{player} is already in your squad.")
+        self.db.run("INSERT INTO squad(team_id,player) VALUES(?,?)", team_id, player)
 
     def remove_from_squad(self, team_id: int, squad_id: int) -> None:
         if self.team(team_id)["locked"]:
@@ -175,11 +316,11 @@ class Service:
         team = self.team(team_id)
         fmt = self.load_format(self.tournament(team["tournament_id"]))
         sq = self.squad_of(team_id)
-        for leg in fmt.legs + ([fmt.tiebreak] if fmt.tiebreak else []):
-            have = sum(1 for s in sq if s["dataset"] == leg.dataset)
-            if have < leg.picks_per_team:
-                raise UserError(f"You need at least {leg.picks_per_team} entries from "
-                                f"'{self.dataset_label(leg.dataset)}' for the {leg.name} (you have {have}).")
+        for _, comp in fmt.stages():
+            have = sum(1 for s in sq if self.stats.years_for(comp.dataset, s["player"]))
+            if have < comp.picks_per_team:
+                raise UserError(f"You need at least {comp.picks_per_team} players with "
+                                f"'{self.dataset_label(comp.dataset)}' stats for '{comp.name}' (you have {have}).")
         self.set_locked(team_id, True)
 
     # ---------------- matches & picks ----------------
@@ -210,71 +351,88 @@ class Service:
                 raise UserError(f"{tm['name']} hasn't submitted its squad yet.")
         self.db.run("UPDATE matches SET status='picking' WHERE id=?", mid)
 
-    def _stages(self, m) -> list[Leg]:
-        fmt = self.load_format(self.tournament(m["tournament_id"]))
-        return fmt.legs + ([fmt.tiebreak] if fmt.tiebreak else [])
+    def _fmt_of(self, m) -> MatchFormat:
+        return self.load_format(self.tournament(m["tournament_id"]))
 
     def _active_stage_indexes(self, m) -> list[int]:
-        fmt = self.load_format(self.tournament(m["tournament_id"]))
-        if m["status"] == "picking":
-            return list(range(len(fmt.legs)))
-        if m["status"] == "tiebreak_picking":
-            return [len(fmt.legs)]
+        fmt = self._fmt_of(m)
+        if m["status"] == "picking":            # round 1 is picked up front
+            return [i for i, (ri, _) in enumerate(fmt.stages()) if ri == 0]
+        if m["status"] == "tiebreak_picking":   # later rounds (only after a tie) are picked one round at a time
+            return [i for i, (ri, _) in enumerate(fmt.stages()) if ri == m["cur_round"]]
         return []
 
+    def stage_round_name(self, mid: int, stage: int) -> str:
+        fmt = self._fmt_of(self.match(mid))
+        return fmt.rounds[fmt.stages()[stage][0]].name
+
     def next_need(self, mid: int, team_id: int):
-        """-> (stage_index, slot, Leg) for the next pick this team must make, or None."""
+        """-> (stage_index, slot, Component) for the next pick this team must make, or None."""
         m = self.match(mid)
-        stages = self._stages(m)
+        stages = self._fmt_of(m).stages()
         for si in self._active_stage_indexes(m):
-            leg = stages[si]
+            comp = stages[si][1]
             done = self.db.one("SELECT COUNT(*) n FROM picks WHERE match_id=? AND team_id=? AND stage=?",
                                mid, team_id, si)["n"]
-            if done < leg.picks_per_team:
-                return si, done, leg
+            if done < comp.picks_per_team:
+                return si, done, comp
         return None
 
-    def _year_use(self, year: int, team_id: int, match_id: int | None, tid: int | None = None) -> int:
+    def _year_use(self, player: str, year: int, team_id: int, dataset: str,
+                  match_id: int | None, tid: int | None = None) -> int:
+        """How often this team used exactly this player-season (e.g. Kohli 2026 as a batter).
+        Batting and bowling are separate, and other players' seasons never count."""
         if match_id is not None:
-            return self.db.one("SELECT COUNT(*) n FROM picks WHERE match_id=? AND team_id=? AND year=?",
-                               match_id, team_id, year)["n"]
+            return self.db.one("SELECT COUNT(*) n FROM picks WHERE match_id=? AND team_id=? AND year=? "
+                               "AND dataset=? AND player=?", match_id, team_id, year, dataset, player)["n"]
         return self.db.one("SELECT COUNT(*) n FROM picks p JOIN matches m ON m.id=p.match_id "
-                           "WHERE m.tournament_id=? AND p.team_id=? AND p.year=?", tid, team_id, year)["n"]
+                           "WHERE m.tournament_id=? AND p.team_id=? AND p.year=? AND p.dataset=? AND p.player=?",
+                           tid, team_id, year, dataset, player)["n"]
 
-    def year_allowed(self, mid: int, team_id: int, year: int) -> str | None:
-        """None if one more pick of this year is fine, else the reason it isn't."""
+    def year_allowed(self, mid: int, team_id: int, year: int, dataset: str, player: str) -> str | None:
+        """None if one more pick of this player-season is fine, else the reason it isn't. Applies to every round."""
         m = self.match(mid)
-        if m["status"] == "tiebreak_picking":      # Super Over is exempt, otherwise a tied match could get stuck
-            return None
         t = self.tournament(m["tournament_id"])
+        role = self.stats.registry[dataset].get("players", dataset).lower().rstrip("s")      # "batters" -> "batter"
+        what = f"{player} {year} as a {role}"
         lim = t["max_year_match"]
-        if lim and self._year_use(year, team_id, mid) >= lim:
-            return f"{year} was already used {lim}x in this match"
+        if lim and self._year_use(player, year, team_id, dataset, mid) >= lim:
+            return f"{what} was already used {lim}x in this match"
         lim = t["max_year_tourn"]
-        if lim and self._year_use(year, team_id, None, t["id"]) >= lim:
-            return f"{year} was already used {lim}x in this tournament"
+        if lim and self._year_use(player, year, team_id, dataset, None, t["id"]) >= lim:
+            return f"{what} was already used {lim}x in this tournament"
         return None
+
+    def year_options(self, mid: int, team_id: int, dataset: str, player: str) -> list[tuple[int, str | None]]:
+        """Every season the player has, each with None (pickable) or the reason it is blocked."""
+        return [(y, self.year_allowed(mid, team_id, y, dataset, player)) for y in self.stats.years_for(dataset, player)]
+
+    def allowed_years(self, mid: int, team_id: int, dataset: str, player: str) -> list[int]:
+        return [y for y in self.stats.years_for(dataset, player) if not self.year_allowed(mid, team_id, y, dataset, player)]
 
     def eligible(self, mid: int, team_id: int):
+        """Squad players that can still be picked for the team's next slot (at least one allowed year)."""
         need = self.next_need(mid, team_id)
         if not need:
             return []
-        return [s for s in self.squad_of(team_id)
-                if s["dataset"] == need[2].dataset and not self.year_allowed(mid, team_id, s["year"])]
+        leg = need[2]
+        return [s for s in self.squad_of(team_id) if self.allowed_years(mid, team_id, leg.dataset, s["player"])]
 
-    def record_pick(self, mid: int, team_id: int, squad_id: int) -> None:
+    def record_pick(self, mid: int, team_id: int, squad_id: int, year: int) -> None:
         need = self.next_need(mid, team_id)
         if not need:
             raise UserError("You have no picks left to make for this match right now.")
         si, slot, leg = need
         s = self.db.one("SELECT * FROM squad WHERE id=? AND team_id=?", squad_id, team_id)
-        if not s or s["dataset"] != leg.dataset:
-            raise UserError("That player isn't an option for this round.")
-        why = self.year_allowed(mid, team_id, s["year"])
+        if not s:
+            raise UserError("That player isn't in your squad.")
+        if year not in self.stats.years_for(leg.dataset, s["player"]):
+            raise UserError(f"{s['player']} has no {year} stats for the {leg.name}.")
+        why = self.year_allowed(mid, team_id, year, leg.dataset, s["player"])
         if why:
-            raise UserError(f"Can't pick {s['player']} {s['year']}: {why}.")
+            raise UserError(f"Can't pick {s['player']} {year}: {why}.")
         self.db.run("INSERT INTO picks(match_id,team_id,stage,slot,dataset,player,year) VALUES(?,?,?,?,?,?,?)",
-                    mid, team_id, si, slot, s["dataset"], s["player"], s["year"])
+                    mid, team_id, si, slot, leg.dataset, s["player"], int(year))
 
     def all_picked(self, mid: int) -> bool:
         m = self.match(mid)
@@ -294,58 +452,172 @@ class Service:
         if m["status"] == "picking":
             return self._resolve_main(m)
         if m["status"] == "tiebreak_picking":
-            return self._resolve_tiebreak(m)
+            return self._resolve_extra(m)
         raise UserError("This match isn't waiting for picks.")
+
+    def _play_round(self, m, fmt: MatchFormat, ri: int, a, b) -> RoundResult:
+        rnd = fmt.rounds[ri]
+        stage_ids = [si for si, (r, _) in enumerate(fmt.stages()) if r == ri]
+        comps = [play_component(self.stats, fmt.stages()[si][1],
+                                self._picks(m["id"], a["id"], si), self._picks(m["id"], b["id"], si))
+                 for si in stage_ids]
+        return RoundResult(rnd, comps)
+
+    def _totals(self, m) -> tuple[int, int]:
+        r = self.match(m["id"])
+        return r["a_pts"] or 0, r["b_pts"] or 0
 
     def _resolve_main(self, m) -> Outcome:
         t = self.tournament(m["tournament_id"])
         fmt = self.load_format(t)
         a, b = self.team(m["team_a"]), self.team(m["team_b"])
         an, bn = a["name"], b["name"]
-        a_by = [self._picks(m["id"], a["id"], i) for i in range(len(fmt.legs))]
-        b_by = [self._picks(m["id"], b["id"], i) for i in range(len(fmt.legs))]
-        msgs = [f"🏏 {t['name']} - Match {m['id']}\n{an} vs {bn}",
-                render.picks_announcement(an, bn, fmt.legs, a_by, b_by)]
+        stages = fmt.stages()
+        main = fmt.main_rounds
+        a_picks = {si: self._picks(m["id"], a["id"], si) for si, (ri, _) in enumerate(stages) if ri in main}
+        b_picks = {si: self._picks(m["id"], b["id"], si) for si, (ri, _) in enumerate(stages) if ri in main}
+        msgs = [f"🏏 {t['name']} · Match {m['id']}\n{an}  vs  {bn}",
+                render.picks_announcement(an, bn, fmt, main, a_picks, b_picks)]
         ta = tb = 0
-        for leg, ap, bp in zip(fmt.legs, a_by, b_by):
-            lr = play_leg(self.stats, leg, ap, bp)
-            msgs += render.leg_messages(lr, an, bn, (ta, tb))
-            ta, tb = ta + lr.a_pts, tb + lr.b_pts
+        for ri in main:
+            rr = self._play_round(m, fmt, ri, a, b)
+            msgs += render.round_messages(rr, an, bn, (0, 0), show_score=False)
+            ta, tb = ta + rr.a_pts, tb + rr.b_pts
         self.db.run("UPDATE matches SET a_pts=?, b_pts=? WHERE id=?", ta, tb, m["id"])
-        if ta != tb:
-            return self._finish(m, a, b, ta, tb, msgs, winner=a["id"] if ta > tb else b["id"])
-        if fmt.tiebreak:
-            msgs.append(f"Match TIED {ta}-{tb}. It's time for the SUPERRR OVERRRR!!!!\n"
-                        f"{an} and {bn}, check your DMs and send your pick!")
-            self.db.run("UPDATE matches SET status='tiebreak_picking' WHERE id=?", m["id"])
-            return Outcome(msgs, finished=False, needs_tiebreak=True)
-        return self._finish(m, a, b, ta, tb, msgs, winner=None)
+        return self._advance(self.match(m["id"]), main[-1], msgs)
 
-    def _resolve_tiebreak(self, m) -> Outcome:
-        t = self.tournament(m["tournament_id"])
-        fmt = self.load_format(t)
+    def _resolve_extra(self, m) -> Outcome:
+        fmt = self._fmt_of(m)
         a, b = self.team(m["team_a"]), self.team(m["team_b"])
-        si = len(fmt.legs)
-        ap, bp = self._picks(m["id"], a["id"], si), self._picks(m["id"], b["id"], si)
-        lr = play_leg(self.stats, fmt.tiebreak, ap, bp)
-        msgs = render.leg_messages(lr, a["name"], b["name"], (0, 0))
-        # the tie-break score is shown on its own; it only decides the winner
-        msgs[-1] = msgs[-1].rsplit("\n\nScore:", 1)[0]
-        winner = a["id"] if lr.a_pts > lr.b_pts else b["id"] if lr.b_pts > lr.a_pts else None
-        return self._finish(m, a, b, m["a_pts"], m["b_pts"], msgs, winner, tiebreak=(lr.a_pts, lr.b_pts))
+        ri = m["cur_round"]
+        rr = self._play_round(m, fmt, ri, a, b)
+        msgs = render.round_messages(rr, a["name"], b["name"], (0, 0), show_score=False)
+        self.db.run("UPDATE matches SET a_pts=?, b_pts=? WHERE id=?", rr.a_pts, rr.b_pts, m["id"])
+        return self._advance(self.match(m["id"]), ri, msgs)
 
-    def _finish(self, m, a, b, ta, tb, msgs, winner, tiebreak=None) -> Outcome:
+    _resolve_tiebreak = _resolve_extra          # older name
+
+    def _advance(self, m, after: int, msgs: list[str]) -> Outcome:
+        """Round `after` is finished: a decided round ends the match, a tied one moves on to the next round."""
+        fmt = self._fmt_of(m)
+        a, b = self.team(m["team_a"]), self.team(m["team_b"])
+        ta, tb = self._totals(m)
+        for j in range(after + 1, len(fmt.rounds)):
+            r = fmt.rounds[j]
+            if ta == tb:
+                nxt = (f"It's time for the {r.name.upper()}!!!!\n"
+                       f"{a['name']} and {b['name']}: check your DMs and send your players.")
+                if fmt.reveal == "at_end":      # keep this round's players secret until the match is over
+                    for text in msgs:
+                        self.db.run("INSERT INTO held_messages(match_id,text) VALUES(?,?)", m["id"], text)
+                    msgs = [f"⚖️ {fmt.rounds[after].name} ended level at {ta}-{tb}!\n"
+                            f"🤫 Its players stay hidden until the match is over.\n\n{nxt}"]
+                else:
+                    msgs.append(f"⚖️ Level at {ta}-{tb}!\n\n{nxt}")
+                self.db.run("UPDATE matches SET status='tiebreak_picking', cur_round=? WHERE id=?", j, m["id"])
+                return Outcome(msgs, needs_tiebreak=True)
+        return self._finish(m, a, b, ta, tb, msgs)
+
+    def _finish(self, m, a, b, ta, tb, msgs) -> Outcome:
+        winner = a["id"] if ta > tb else b["id"] if tb > ta else None
         if winner is None:
             result = f"Match TIED {ta}-{tb} between {a['name']} and {b['name']}."
         else:
             w = a if winner == a["id"] else b
-            if tiebreak:
-                result = f"{w['name']} win the Super Over {max(tiebreak)}-{min(tiebreak)} after the match was tied {ta}-{tb}!"
-            else:
-                result = f"{w['name']} win the match {max(ta, tb)}-{min(ta, tb)}!"
-        msgs.append("🏆 " + result if winner else "🤝 " + result)
+            result = f"{w['name']} win the match {max(ta, tb)}-{min(ta, tb)}!"
+        held = [r["text"] for r in self.db.all("SELECT text FROM held_messages WHERE match_id=? ORDER BY id", m["id"])]
+        if held:                                 # reveal the rounds that were kept secret, in order
+            self.db.run("DELETE FROM held_messages WHERE match_id=?", m["id"])
+            msgs = ["🔓 Time to reveal the players of the earlier rounds!"] + held + msgs
+        msgs.append(("🏆 " if winner else "🤝 ") + result)
         self.db.run("UPDATE matches SET status='done', winner_id=?, result=? WHERE id=?", winner, result, m["id"])
         return Outcome(msgs, finished=True)
+
+    # ---------------- single matches (no squads; anyone can play) ----------------
+    def is_single(self, tid: int) -> bool:
+        return self.db.one("SELECT 1 FROM challenges WHERE tournament_id=?", tid) is not None
+
+    def challenge(self, tid: int):
+        c = self.db.one("SELECT * FROM challenges WHERE tournament_id=?", tid)
+        if not c:
+            raise UserError("That challenge doesn't exist.")
+        return c
+
+    def create_challenge(self, creator_id: int, chat_id: int, chat_title: str, format_ref: str,
+                         invited_id: int | None) -> int:
+        fmt = self.format_by_ref(format_ref)
+        if invited_id == creator_id:
+            raise UserError("You can't invite yourself.")
+        tid = self.db.run(
+            "INSERT INTO tournaments(name,host_id,format_file,max_year_match,max_year_tourn,squad_size) "
+            "VALUES(?,?,?,?,0,0)", f"Friendly: {fmt.name}", creator_id, format_ref, fmt.defaults.get("max_year_match", 1))
+        self.db.run("INSERT INTO challenges(tournament_id,creator_id,invited_id,chat_id) VALUES(?,?,?,?)",
+                    tid, creator_id, invited_id, chat_id)
+        self.link_group(tid, chat_id, chat_title)
+        self.add_team(tid, self._team_name_for(tid, creator_id), creator_id)
+        return tid
+
+    def _team_name_for(self, tid: int, uid: int) -> str:
+        r = self.db.one("SELECT name FROM users WHERE id=?", uid)
+        name = (r["name"] if r else str(uid)).strip() or str(uid)
+        taken = {t["name"] for t in self.teams_of(tid)}
+        return name if name not in taken else f"{name} (2)"
+
+    def accept_challenge(self, tid: int, uid: int) -> int:
+        c = self.challenge(tid)
+        if c["status"] != "open":
+            raise UserError("This challenge is no longer open.")
+        if uid == c["creator_id"]:
+            raise UserError("You can't accept your own challenge. Wait for an opponent!")
+        if c["invited_id"] and c["invited_id"] != uid:
+            raise UserError(f"This challenge is for {self.user_label(c['invited_id'])}.")
+        creator_team = self.teams_of(tid)[0]
+        opp = self.add_team(tid, self._team_name_for(tid, uid), uid)
+        mid = self.create_match(tid, creator_team["id"], opp)
+        self.db.run("UPDATE challenges SET status='playing' WHERE tournament_id=?", tid)
+        self.db.run("UPDATE teams SET locked=1 WHERE tournament_id=?", tid)
+        self.db.run("UPDATE matches SET status='picking' WHERE id=?", mid)
+        return mid
+
+    def cancel_challenge(self, tid: int, uid: int) -> None:
+        c = self.challenge(tid)
+        if uid != c["creator_id"] and not self.is_owner(uid):
+            raise UserError("Only the person who made the challenge can cancel it.")
+        if c["status"] != "open":
+            raise UserError("It has already started.")
+        self.db.run("UPDATE challenges SET status='cancelled' WHERE tournament_id=?", tid)
+
+    # free picks: any player in the database, no squad
+    def free_candidates(self, mid: int, team_id: int, query: str) -> list[str]:
+        need = self.next_need(mid, team_id)
+        if not need:
+            return []
+        return self.stats.search_players(need[2].dataset, query)
+
+    def free_allowed_years(self, mid: int, team_id: int, player: str) -> list[int]:
+        need = self.next_need(mid, team_id)
+        return self.allowed_years(mid, team_id, need[2].dataset, player) if need else []
+
+    def free_year_options(self, mid: int, team_id: int, player: str) -> list[tuple[int, str | None]]:
+        need = self.next_need(mid, team_id)
+        return self.year_options(mid, team_id, need[2].dataset, player) if need else []
+
+    def year_block_reason(self, mid: int, team_id: int, year: int, player: str) -> str | None:
+        need = self.next_need(mid, team_id)
+        return self.year_allowed(mid, team_id, year, need[2].dataset, player) if need else None
+
+    def record_pick_free(self, mid: int, team_id: int, player: str, year: int) -> None:
+        need = self.next_need(mid, team_id)
+        if not need:
+            raise UserError("You have no picks left to make for this match right now.")
+        si, slot, leg = need
+        if int(year) not in self.stats.years_for(leg.dataset, player):
+            raise UserError(f"{player} has no {year} stats for the {leg.name}.")
+        why = self.year_allowed(mid, team_id, int(year), leg.dataset, player)
+        if why:
+            raise UserError(f"Can't pick {player} {year}: {why}.")
+        self.db.run("INSERT INTO picks(match_id,team_id,stage,slot,dataset,player,year) VALUES(?,?,?,?,?,?,?)",
+                    mid, team_id, si, slot, leg.dataset, player, int(year))
 
     # ---------------- standings ----------------
     def standings(self, tid: int) -> list[dict]:

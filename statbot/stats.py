@@ -19,13 +19,25 @@ class StatDB:
             f = self.root / meta["file"]
             if f.exists():                      # datasets you haven't added yet are skipped
                 self.frames[key] = pd.read_csv(f)
+        self._years = {k: {p: sorted(set(g["Year"].astype(int))) for p, g in df.groupby("Player")}
+                       for k, df in self.frames.items()}
 
     def datasets(self) -> list[str]:
         return list(self.frames)
 
     def search_players(self, dataset: str, query: str, limit: int = 6, min_score: int = 70) -> list[str]:
         """Fuzzy match 'virat kohli' / 'kohli' / 'V Kohli' -> ['V Kohli', ...]."""
-        names = self.frames[dataset]["Player"].unique().tolist()
+        return self._search(list(self._years[dataset]), query, limit, min_score)
+
+    def search_any(self, datasets: list[str], query: str, limit: int = 6, min_score: int = 70) -> list[str]:
+        """Same, but looks in several datasets at once (a squad holds players, not stat lines)."""
+        names = sorted({n for d in datasets for n in self._years[d]})
+        return self._search(names, query, limit, min_score)
+
+    def datasets_with(self, player: str, datasets: list[str] | None = None) -> list[str]:
+        return [d for d in (datasets or list(self.frames)) if player in self._years[d]]
+
+    def _search(self, names: list[str], query: str, limit: int, min_score: int) -> list[str]:
         q = query.strip()
         qt = q.lower().split()
 
@@ -44,8 +56,7 @@ class StatDB:
         return [n for n, _score, _i in hits]
 
     def years_for(self, dataset: str, player: str) -> list[int]:
-        df = self.frames[dataset]
-        return sorted(df.loc[df.Player == player, "Year"].astype(int).tolist())
+        return list(self._years[dataset].get(player, []))
 
     def get(self, dataset: str, player: str, year: int) -> dict | None:
         df = self.frames[dataset]
