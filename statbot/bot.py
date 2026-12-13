@@ -1188,9 +1188,22 @@ def main() -> None:
     token, owner = os.getenv("BOT_TOKEN"), os.getenv("OWNER_ID")
     if not token or not owner or "paste" in token:
         raise SystemExit("Set BOT_TOKEN and OWNER_ID in the .env file (see .env.example).")
-    svc = Service(DB(os.getenv("DB_PATH", "data/bot.db")), StatDB(), int(owner))
+    db_path = os.getenv("DB_PATH", "data/bot.db")
+    from .hosting import GitHubBackup, start_health_server          # only used on free hosts like Render
+    backup = GitHubBackup.from_env(db_path)
+    if backup:
+        backup.restore()                                             # bring the saved database back after a restart
+    if os.getenv("PORT"):
+        start_health_server(int(os.environ["PORT"]))                 # hosts need an open port; a pinger keeps us awake
+    svc = Service(DB(db_path), StatDB(), int(owner))
     log.info("datasets loaded: %s", svc.stats.datasets())
-    build_app(token, svc).run_polling()
+    if backup:
+        backup.start()
+    try:
+        build_app(token, svc).run_polling()                          # returns after Ctrl+C / the host's stop signal
+    finally:
+        if backup:
+            backup.stop_and_save()
 
 
 if __name__ == "__main__":

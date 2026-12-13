@@ -58,6 +58,19 @@ Kohli 2026 as a bowler, are separate and stay open. Blocked seasons stay visible
 Settings (`/settings 1`): `maxyear_match`, `maxyear_tourn` (how many times a team may use one year;
 0 = no limit), `squad_size`, `win_pts`, `tie_pts`.
 
+## Deploy on Render (free, no card)
+The bot is a normal Python program that polls Telegram, so a free Render *web service* can run it if three things hold:
+1. it answers a web request (`/health`, built in, uses Render's `PORT`);
+2. something pings it every ~5 minutes so Render never puts it to sleep (a free cron site such as cron-job.org);
+3. its database is saved off-disk, because Render wipes the disk on every restart. The bot does this itself: if
+   `BACKUP_GITHUB_TOKEN` and `BACKUP_REPO` are set it restores `bot.db` from a **private** GitHub repo at start-up,
+   uploads it whenever it changes (checked every minute) and once more when Render stops it.
+
+Render settings: Python 3 web service, build `pip install -r requirements.txt`, start `python run_bot.py`, instance
+type Free, environment variables `BOT_TOKEN`, `OWNER_ID`, `BACKUP_GITHUB_TOKEN`, `BACKUP_REPO`, `PYTHON_VERSION=3.12.3`.
+Only ONE free web service per Render account can stay awake all month (750 free hours; a month has 720-744).
+Never run the bot on your laptop and on Render at the same time (Telegram allows one poller per bot).
+
 ## Project layout
 - `statbot/service.py` all rules (tested offline) - `statbot/bot.py` Telegram handlers
 - `statbot/engine.py` stat comparison - `statbot/render.py` chat text - `statbot/stats.py` player search
