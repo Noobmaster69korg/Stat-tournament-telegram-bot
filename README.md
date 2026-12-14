@@ -96,3 +96,18 @@ Never run the bot on your laptop and on Render at the same time (Telegram allows
 - If year limits leave a team with nobody eligible for a round, the bot warns the host
   (raise a limit with /settings, then /resendpicks).
 - Two players sharing one Statsguru name in the same year (e.g. Harmeet Singh 2013) are merged.
+
+## Announcements (`/broadcast`, owner only)
+
+In a **private chat** with the bot: `/broadcast your message` (several lines are fine). The bot shows a preview with
+the number of groups and members, and sends only after you press **Send to everyone**.
+
+- Groups get the message and the bot **pins it** (silently). Pinning needs the bot to be a group **admin with the "Pin messages" right**; otherwise the message is still posted and the summary tells you how many groups couldn't be pinned.
+- Members get it by DM if they have started the bot. Anyone who blocked the bot is skipped and remembered as unreachable.
+- Telegram cannot list the groups a bot is in. A group becomes known when someone uses a command there, when the bot is added to or removed from it, or when it is linked to a tournament or match. A group where nobody has used the bot since this version was deployed won't get the message until someone sends any command there.
+
+## Formats: permanent vs temporary
+
+- Formats built by the **owner** are permanent and shown to everybody in `/availableformats` (built-ins included).
+- Formats built by anyone else are **temporary**: usable by their maker (and visible to the owner), deleted automatically after 7 days unless a tournament or match is using them. They never appear in `/availableformats`.
+- `/myformats` still lists what you can delete.

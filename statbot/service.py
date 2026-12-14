@@ -7,6 +7,7 @@ Picks are stored in the DB one at a time, so a restart never loses progress.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,12 +39,35 @@ class Outcome:
 class Service:
     def __init__(self, db: DB, statdb: StatDB, owner_id: int, formats_dir: Path = ROOT / "formats"):
         self.db, self.stats, self.owner_id, self.formats_dir = db, statdb, int(owner_id), Path(formats_dir)
+        # formats made by the owner are permanent; give older formats from others a fresh 7-day clock once
+        self.db.run("UPDATE formats SET permanent=1 WHERE owner_id=?", self.owner_id)
+        self.db.run("UPDATE formats SET created_at=? WHERE created_at=0", int(time.time()))
+        self.purge_temporary_formats()
 
     # ---------------- users & roles ----------------
     def upsert_user(self, uid: int, username: str | None, name: str) -> None:
         self.db.run("INSERT INTO users(id,username,name) VALUES(?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET username=excluded.username, name=excluded.name",
                     uid, (username or "").lower() or None, name)
+
+    def mark_dm(self, uid: int, ok: bool) -> None:
+        """Remember whether the bot can message this person privately (they started it / they blocked it)."""
+        self.db.run("UPDATE users SET dm_ok=? WHERE id=?", 1 if ok else 0, uid)
+
+    def note_chat(self, chat_id: int, title: str | None, active: bool = True) -> None:
+        """Remember a group the bot is in (or has left), so announcements can reach it."""
+        self.db.run("INSERT INTO chats(chat_id,title,active) VALUES(?,?,?) "
+                    "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, active=excluded.active",
+                    chat_id, title or "", 1 if active else 0)
+
+    def broadcast_targets(self) -> tuple[list[int], list[int]]:
+        """(group chat ids, user ids) an announcement goes to. The owner is left out (they wrote it)."""
+        gone = {r["chat_id"] for r in self.db.all("SELECT chat_id FROM chats WHERE active=0")}
+        groups = {r["chat_id"] for r in self.db.all("SELECT chat_id FROM chats WHERE active=1")}
+        groups |= {r["chat_id"] for r in self.db.all("SELECT chat_id FROM groups")}
+        groups |= {r["chat_id"] for r in self.db.all("SELECT chat_id FROM challenges")}
+        users = {r["id"] for r in self.db.all("SELECT id FROM users WHERE dm_ok IS NULL OR dm_ok=1")}
+        return sorted(groups - gone), sorted(users - {self.owner_id})
 
     def find_user(self, ref: str):
         ref = ref.strip()
@@ -93,20 +117,41 @@ class Service:
     # ---------------- tournaments ----------------
     # ---------------- formats (built-in files + custom ones saved in the DB) ----------------
     def list_formats(self, uid: int) -> list[tuple[str, str]]:
-        """[(ref, display name)] of formats this user may use: built-in files + their own custom ones."""
+        """[(ref, display name)] this user may use: built-in files + the owner's permanent formats (for everyone)
+        + their own temporary ones (the owner also sees the hosts' temporary ones, to pick them for tournaments)."""
         out = []
         hidden = {r["ref"] for r in self.db.all("SELECT ref FROM hidden_formats")}
         for f in sorted(self.formats_dir.glob("*.json")):
             if f.name not in hidden:
                 out.append((f.name, MatchFormat.load(f).name))
-        if self.is_owner(uid):   # the owner creates tournaments, so can use formats the hosts built
-            rows = self.db.all("SELECT id, name, owner_id FROM formats ORDER BY id")
-        else:
-            rows = self.db.all("SELECT id, name, owner_id FROM formats WHERE owner_id=? ORDER BY id", uid)
+        rows = self.db.all("SELECT id, name, owner_id, permanent FROM formats ORDER BY id")
         for r in rows:
-            by = "" if r["owner_id"] == uid else f" (by {self.user_label(r['owner_id'])})"
-            out.append((f"db:{r['id']}", f"⭐ {r['name']}{by}"))
+            if r["permanent"]:
+                out.append((f"db:{r['id']}", f"⭐ {r['name']}"))
+            elif r["owner_id"] == uid or self.is_owner(uid):
+                by = "" if r["owner_id"] == uid else f", by {self.user_label(r['owner_id'])}"
+                out.append((f"db:{r['id']}", f"{r['name']} (temporary{by})"))
         return out
+
+    def available_formats(self) -> list[tuple[str, str]]:
+        """[(name, description)] of every permanent format: built-ins and the ones the owner made."""
+        out = []
+        for ref, _label in self.list_formats(self.owner_id):
+            fmt = self.format_by_ref(ref)
+            if ref.startswith("db:") and not self.db.one("SELECT permanent FROM formats WHERE id=?", int(ref[3:]))["permanent"]:
+                continue
+            out.append((fmt.name, self.describe_format(fmt)))
+        return out
+
+    def purge_temporary_formats(self, days: int = 7) -> int:
+        """Delete non-owner formats that nobody used within `days`. Ones attached to a tournament/match stay
+        (old matches need them) but are never shown to other people."""
+        cutoff = int(time.time()) - days * 86400
+        cur = self.db.c.execute(
+            "DELETE FROM formats WHERE permanent=0 AND created_at < ? "
+            "AND 'db:' || id NOT IN (SELECT format_file FROM tournaments)", (cutoff,))
+        self.db.c.commit()
+        return cur.rowcount
 
     def format_by_ref(self, ref: str) -> MatchFormat:
         if ref.startswith("db:"):
@@ -153,8 +198,10 @@ class Service:
 
     def save_format(self, owner_id: int, spec: dict) -> str:
         self.validate_format(spec)
-        fid = self.db.run("INSERT INTO formats(owner_id,name,spec) VALUES(?,?,?)",
-                          owner_id, spec["name"].strip(), json.dumps(spec))
+        self.purge_temporary_formats()
+        fid = self.db.run("INSERT INTO formats(owner_id,name,spec,permanent,created_at) VALUES(?,?,?,?,?)",
+                          owner_id, spec["name"].strip(), json.dumps(spec),
+                          1 if self.is_owner(owner_id) else 0, int(time.time()))
         return f"db:{fid}"
 
     def my_formats(self, uid: int) -> list[tuple[str, str]]:
@@ -165,12 +212,12 @@ class Service:
             for f in sorted(self.formats_dir.glob("*.json")):
                 if f.name not in hidden:
                     out.append((f.name, f"{MatchFormat.load(f).name} (built-in)"))
-            rows = self.db.all("SELECT id, name, owner_id FROM formats ORDER BY id")
+            rows = self.db.all("SELECT id, name, owner_id, permanent FROM formats ORDER BY id")
         else:
-            rows = self.db.all("SELECT id, name, owner_id FROM formats WHERE owner_id=? ORDER BY id", uid)
+            rows = self.db.all("SELECT id, name, owner_id, permanent FROM formats WHERE owner_id=? ORDER BY id", uid)
         for r in rows:
             by = "" if r["owner_id"] == uid else f" (by {self.user_label(r['owner_id'])})"
-            out.append((f"db:{r['id']}", f"{r['name']}{by}"))
+            out.append((f"db:{r['id']}", f"{r['name']}{by}{'' if r['permanent'] else ' (temporary)'}"))
         return out
 
     def delete_format(self, uid: int, ref: str) -> str:

@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -239,7 +240,7 @@ def _spec(**over):
 def test_format_validation_and_roundtrip(svc):
     ref = svc.save_format(U1, _spec())
     assert ref.startswith("db:") and svc.format_by_ref(ref).rounds[0].components[0].criteria[0].stat == "Runs"
-    assert (ref, "⭐ X") in svc.list_formats(U1) and (ref, "⭐ X") not in svc.list_formats(U2)
+    assert (ref, "X (temporary)") in svc.list_formats(U1) and ref not in [r for r, _ in svc.list_formats(U2)]
     r = lambda **k: {"name": "R", "components": [_comp()], **k}
     bad = [_spec(name=" "), _spec(rounds=[]),
            _spec(rounds=[r(components=[])]),
@@ -396,7 +397,7 @@ def test_delete_saved_format(svc):
 
 def test_owner_can_delete_any_format_including_builtins(svc):
     mine = svc.save_format(U1, _spec(name="Hostmade"))
-    assert ("db:" + mine[3:], "Hostmade (by " + svc.user_label(U1) + ")") in svc.my_formats(OWNER)
+    assert ("db:" + mine[3:], "Hostmade (by " + svc.user_label(U1) + ") (temporary)") in svc.my_formats(OWNER)
     assert any(ref == "ipl_classic.json" for ref, _ in svc.my_formats(OWNER))
     assert not any(ref.endswith(".json") for ref, _ in svc.my_formats(U1))           # others never see built-ins
     with pytest.raises(UserError):
@@ -510,3 +511,53 @@ def test_year_stats_text_shows_only_the_rounds_stats(svc):
     assert "2023: 671 | 55.91" in lines
     assert "Hundreds" not in text and "Strike" not in text
     assert len(lines) == 1 + len(opts)
+
+
+# ------------------------------------------------------------- v14: permanent vs temporary formats, broadcast targets
+def test_only_owner_formats_are_permanent_and_public(svc):
+    own = svc.save_format(OWNER, _spec(name="Owner cup"))
+    theirs = svc.save_format(U1, _spec(name="Alice private"))
+    assert (own, "⭐ Owner cup") in svc.list_formats(U2)                      # everybody sees the owner's formats
+    assert theirs not in [r for r, _ in svc.list_formats(U2)]                # ... but not someone else's
+    assert (theirs, "Alice private (temporary)") in svc.list_formats(U1)     # the maker still sees their own
+    assert any(r == theirs for r, _ in svc.list_formats(OWNER))              # the owner can pick it for a tournament
+    names = [n for n, _ in svc.available_formats()]
+    assert "Owner cup" in names and "Alice private" not in names             # /availableformats: permanent only
+    assert "IPL Classic" in names                                            # built-ins are included
+    assert all("Round 1" in d for _, d in svc.available_formats())           # each comes with its description
+
+
+def test_unused_temporary_formats_are_purged_but_used_ones_and_owner_ones_stay(svc):
+    import time
+    keep_owner = svc.save_format(OWNER, _spec(name="Owner"))
+    unused = svc.save_format(U1, _spec(name="Unused"))
+    used = svc.save_format(U1, _spec(name="Used"))
+    svc.create_tournament("T", OWNER, used)
+    old = int(time.time()) - 8 * 86400
+    svc.db.run("UPDATE formats SET created_at=?", old)
+    assert svc.purge_temporary_formats() == 1                                 # only 'Unused' goes
+    refs = {r for r, _ in svc.list_formats(OWNER)}
+    assert keep_owner in refs and used in refs and unused not in refs
+    fresh = svc.save_format(U2, _spec(name="Fresh"))
+    assert svc.purge_temporary_formats() == 0 and fresh in {r for r, _ in svc.list_formats(U2)}
+
+
+def test_old_formats_get_permanent_flag_for_owner_on_start(svc):
+    svc.db.run("INSERT INTO formats(owner_id,name,spec) VALUES(?,?,?)", OWNER, "Legacy", json.dumps(_spec(name="Legacy")))
+    from statbot.service import Service
+    Service(svc.db, svc.stats, OWNER)                                        # a restart
+    assert svc.db.one("SELECT permanent FROM formats WHERE name='Legacy'")["permanent"] == 1
+
+
+def test_broadcast_targets(svc):
+    for uid in (OWNER, U1, U2):
+        svc.upsert_user(uid, f"u{uid}", f"User {uid}")
+    svc.note_chat(-1001, "Group A")
+    svc.note_chat(-1002, "Group B")
+    svc.note_chat(-1002, "Group B", active=False)                            # the bot was removed from B
+    tid = svc.create_tournament("T", OWNER, "ipl_classic.json")
+    svc.link_group(tid, -1003, "Linked group")                               # known from a tournament link
+    svc.mark_dm(U2, False)                                                   # U2 blocked the bot
+    groups, users = svc.broadcast_targets()
+    assert sorted(groups) == [-1003, -1001]
+    assert U1 in users and OWNER not in users and U2 not in users            # owner and blocked users left out

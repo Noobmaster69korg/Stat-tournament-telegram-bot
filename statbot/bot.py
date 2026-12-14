@@ -13,8 +13,8 @@ import os
 from dotenv import load_dotenv
 from telegram import BotCommand, InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb, Update
 from telegram.constants import ChatType
-from telegram.error import TelegramError
-from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
+from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
+from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
 
 from .db import DB
@@ -27,6 +27,7 @@ HELP_ALL = (
     "🏏 Stat Tournament Bot\n\n"
     "👥 Everyone\n"
     "/match - in a group: start a friendly match against someone\n"
+    "/availableformats - see every match format you can use\n"
     "/table <id> - tournament standings\n"
     "/matches <id> - fixtures and results\n"
     "/cancel - stop whatever setup I'm asking you about\n\n"
@@ -52,6 +53,7 @@ HELP_HOST = (
 HELP_OWNER = (
     "\n👑 Owner\n"
     "/newtournament <name> - create a tournament\n"
+    "/broadcast <text> - send an announcement to every group and member (pinned in groups)\n"
     "Then assign hosts with /addhost <id> @user.\n"
     "You can do everything a host can, in every tournament.\n"
 )
@@ -70,6 +72,11 @@ def handler(fn):
         u = update.effective_user
         if u:
             S(ctx).upsert_user(u.id, u.username, u.full_name)
+        chat = update.effective_chat
+        if chat is not None and chat.type in GROUP_TYPES:
+            S(ctx).note_chat(chat.id, getattr(chat, "title", ""))          # so announcements can reach this group
+        elif chat is not None and chat.type == ChatType.PRIVATE and u:
+            S(ctx).mark_dm(u.id, True)                                       # they can be messaged privately
         q = update.callback_query
         if q:
             await q.answer()
@@ -958,6 +965,13 @@ async def cb_fw(update, ctx):
         await _save_format_from_builder(update, ctx, parts[2])
 
 
+def _keep_note(s: Service, uid: int) -> str:
+    if s.is_owner(uid):
+        return "\n\n⭐ Saved permanently. Everyone can see it with /availableformats."
+    return ("\n\nℹ️ Only the owner's formats are kept permanently. This one stays for 7 days unless a "
+            "tournament or match uses it.")
+
+
 async def _save_format_from_builder(update, ctx, reveal: str) -> None:
     q, s, fb = update.callback_query, S(ctx), _fb(ctx)
     spec = {"name": fb["name"], "reveal": reveal,
@@ -968,13 +982,151 @@ async def _save_format_from_builder(update, ctx, reveal: str) -> None:
     ctx.user_data.pop("fb", None)
     if purpose == "single":
         ctx.user_data.setdefault("sm", {})["ref"] = ref
-        await q.edit_message_text(f"✅ Format '{spec['name']}' saved.")
+        await q.edit_message_text(f"✅ Format '{spec['name']}' saved." + _keep_note(s, q.from_user.id))
         await sm_ask_invite(update, ctx)
     else:
         await q.edit_message_text(
             f"✅ Format '{spec['name']}' saved:\n{s.describe_format(s.format_by_ref(ref))}\n\n"
-            f"The owner can now use it with /newtournament (it appears with a ⭐ in the list). "
-            f"Tournament settings like squad size and the year limits can be changed with /settings.")
+            f"The owner can now use it with /newtournament. "
+            f"Tournament settings like squad size and the year limits can be changed with /settings."
+            + _keep_note(s, q.from_user.id))
+
+
+@handler
+async def availableformats(update, ctx):
+    items = S(ctx).available_formats()
+    if not items:
+        raise UserError("There are no formats yet.")
+    head = ("📚 Available formats\n(Use one with /match in a group. For a tournament, ask the owner.)\n\n")
+    chunks, cur = [], head
+    for name, desc in items:
+        block = f"📋 {name}\n{desc}\n\n"
+        if len(cur) + len(block) > 3800:
+            chunks.append(cur)
+            cur = ""
+        cur += block
+    chunks.append(cur)
+    for c in chunks:
+        await update.effective_message.reply_text(c.rstrip())
+
+
+# ---------------------------------------------------------------- broadcast (owner only)
+BROADCAST_DELAY = 0.05          # seconds between sends: stays well under Telegram's flood limits
+
+
+def _wait_seconds(e: RetryAfter) -> float:
+    ra = e.retry_after
+    return (ra.total_seconds() if hasattr(ra, "total_seconds") else float(ra)) + 1
+
+
+async def _send_retry(fn, *args, **kw):
+    for attempt in range(3):
+        try:
+            return await fn(*args, **kw)
+        except RetryAfter as e:                      # Telegram says "slow down": wait and try again
+            if attempt == 2:
+                raise
+            await asyncio.sleep(_wait_seconds(e))
+
+
+async def run_broadcast(bot, svc: Service, text: str) -> dict:
+    """Send the announcement to every known group (and pin it) and every member who can be messaged."""
+    body = f"📣 Announcement\n\n{text}"
+    groups, users = svc.broadcast_targets()
+    res = {"groups": len(groups), "groups_ok": 0, "pinned": 0, "not_pinned": 0,
+           "users": len(users), "users_ok": 0, "unreachable": 0}
+    for chat_id in groups:
+        try:
+            m = await _send_retry(bot.send_message, chat_id, body)
+            res["groups_ok"] += 1
+        except (Forbidden, BadRequest):               # removed from the group, or it no longer exists
+            svc.note_chat(chat_id, "", active=False)
+            continue
+        except TelegramError:
+            continue
+        try:
+            await _send_retry(bot.pin_chat_message, chat_id, m.message_id, disable_notification=True)
+            res["pinned"] += 1
+        except TelegramError:                         # the bot is not an admin with the "pin messages" right
+            res["not_pinned"] += 1
+        await asyncio.sleep(BROADCAST_DELAY)
+    for uid in users:
+        try:
+            await _send_retry(bot.send_message, uid, body)
+            res["users_ok"] += 1
+        except Forbidden:                             # blocked the bot: don't try again next time
+            svc.mark_dm(uid, False)
+            res["unreachable"] += 1
+        except TelegramError:
+            res["unreachable"] += 1
+        await asyncio.sleep(BROADCAST_DELAY)
+    return res
+
+
+def broadcast_summary(r: dict) -> str:
+    lines = ["✅ Announcement sent.",
+             f"Groups: reached {r['groups_ok']} of {r['groups']}, pinned in {r['pinned']}."]
+    if r["not_pinned"]:
+        lines.append(f"Couldn't pin in {r['not_pinned']} group(s): make me an admin with the 'Pin messages' right there.")
+    lines.append(f"Members: reached {r['users_ok']} of {r['users']}."
+                 + (f" {r['unreachable']} could not be reached (they blocked me)." if r["unreachable"] else ""))
+    return "\n".join(lines)
+
+
+@handler
+async def announce_cmd(update, ctx):
+    s, uid = S(ctx), update.effective_user.id
+    if not s.is_owner(uid):
+        raise UserError("Only the owner can send announcements.")
+    if update.effective_chat.type != ChatType.PRIVATE:
+        raise UserError("Use /broadcast in a private chat with me, so it can't land in a group by mistake.")
+    parts = (update.effective_message.text or "").split(None, 1)
+    text = parts[1].strip() if len(parts) > 1 else ""
+    if not text:
+        raise UserError("Usage: /broadcast <your message> (it can be several lines).")
+    if len(text) > 3500:
+        raise UserError("That message is too long (limit about 3500 characters).")
+    groups, users = s.broadcast_targets()
+    ctx.user_data["bc_text"] = text
+    await update.effective_message.reply_text(
+        f"📣 Preview:\n\n{text}\n\n— — —\nThis goes to {len(groups)} group(s) (pinned where I'm allowed) and "
+        f"{len(users)} member(s). Send it?",
+        reply_markup=Kb([[Btn("✅ Send to everyone", callback_data="bc:go"), Btn("✖ Cancel", callback_data="bc:no")]]))
+
+
+@handler
+async def cb_broadcast(update, ctx):
+    q, s = update.callback_query, S(ctx)
+    if not s.is_owner(q.from_user.id):
+        raise UserError("Only the owner can send announcements.")
+    text = ctx.user_data.pop("bc_text", None)
+    if q.data == "bc:no" or not text:
+        await q.edit_message_text("Cancelled." if q.data == "bc:no" else "That preview expired. Run /broadcast again.")
+        return
+    await q.edit_message_text("📤 Sending... I'll tell you when it's done.")
+
+    async def job():
+        try:
+            summary = broadcast_summary(await run_broadcast(ctx.bot, s, text))
+        except Exception as e:                        # never fail silently
+            log.exception("broadcast failed")
+            summary = f"⚠️ The announcement stopped with an error: {e}"
+        await ctx.bot.send_message(q.from_user.id, summary)
+
+    task = asyncio.create_task(job())                 # in the background, so the bot stays responsive
+    tasks = ctx.application.bot_data.setdefault("tasks", set())
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+
+
+async def on_my_chat_member(update, ctx):
+    """The bot was added to / removed from a group, or a person blocked / unblocked it."""
+    ch, s = update.my_chat_member, S(ctx)
+    chat, status = ch.chat, ch.new_chat_member.status
+    if chat.type in GROUP_TYPES:
+        s.note_chat(chat.id, chat.title, active=status in ("member", "administrator"))
+    elif chat.type == ChatType.PRIVATE:
+        s.mark_dm(chat.id, status not in ("kicked", "left"))
 
 
 # ---------------------------------------------------------------- single matches
@@ -1176,6 +1328,7 @@ def build_app(token: str, svc: Service) -> Application:
         "unlock": unlock, "fixture": fixture, "matches": matches, "table": table,
         "startmatch": startmatch, "resendpicks": resendpicks, "squad": squad,
         "newformat": newformat, "myformats": myformats, "match": match_cmd, "cancel": cancel,
+        "availableformats": availableformats, "broadcast": announce_cmd,
     }
     for name, fn in cmds.items():
         app.add_handler(CommandHandler(name, fn))
@@ -1183,16 +1336,18 @@ def build_app(token: str, svc: Service) -> Application:
                         ("^pk:", cb_pick_player), ("^py:", cb_pick_year), ("^pb:", cb_pick_back),
                         ("^sq:", cb_squad), ("^fw:", cb_fw), ("^sm:", cb_sm), ("^sj:", cb_accept),
                         ("^fd:", cb_format_delete), ("^sc:", cb_cancel_challenge), ("^sp:", cb_free_player), ("^sy:", cb_free_year),
-                        ("^sb$", cb_free_back), ("^yn:", cb_year_blocked)):
+                        ("^sb$", cb_free_back), ("^yn:", cb_year_blocked), ("^bc:", cb_broadcast)):
         app.add_handler(CallbackQueryHandler(fn, pattern=pattern))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, on_text))
+    app.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_error_handler(on_error)
 
     async def post_init(a: Application):
         await a.bot.set_my_commands([
             BotCommand("start", "register with the bot"), BotCommand("help", "show commands"),
             BotCommand("squad", "build your squad (DM)"), BotCommand("match", "single match (use in a group)"), BotCommand("table", "standings: /table <id>"),
-            BotCommand("matches", "fixtures: /matches <id>")])
+            BotCommand("matches", "fixtures: /matches <id>"),
+            BotCommand("availableformats", "see the match formats")])
     app.post_init = post_init
     return app
 

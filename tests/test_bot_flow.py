@@ -6,6 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
+from telegram.error import BadRequest, Forbidden
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["MSG_DELAY"] = "0"
 
@@ -28,9 +30,22 @@ class Harness:
         self.sent = []                                   # (chat_id, text)
         self.user_data = self.app.user_data            # same dict the real handlers use
 
+        self.pinned = []                                 # (chat_id, message_id)
+        self.fail_send = {}                              # chat_id -> exception to raise
+        self.fail_pin = set()                            # chat ids where pinning is refused
+
         async def send_message(chat_id, text, **kw):
+            if chat_id in self.fail_send:
+                raise self.fail_send[chat_id]
             self.sent.append((chat_id, text))
-        self.bot = NS(send_message=send_message, set_my_commands=AsyncMock(), username="TestStatBot")
+            return NS(message_id=len(self.sent))
+
+        async def pin_chat_message(chat_id, message_id, **kw):
+            if chat_id in self.fail_pin:
+                raise BadRequest("not enough rights")
+            self.pinned.append((chat_id, message_id))
+        self.bot = NS(send_message=send_message, pin_chat_message=pin_chat_message,
+                      set_my_commands=AsyncMock(), username="TestStatBot")
 
     def ctx(self, uid, args=()):
         ud = self.user_data[uid]
@@ -470,4 +485,65 @@ def test_dataset_picker_is_two_steps_and_year_screen_shows_stats():
         text = q.edit_message_text.call_args[0][0]
         assert "Season: Runs | Average" in text and "2023: 671 | 55.91" in text
         assert "Strike" not in text and "Hundreds" not in text
+    asyncio.run(run())
+
+
+def test_broadcast_owner_only_preview_cancel_and_send():
+    async def run():
+        h = Harness()
+        for uid, un in ((OWNER, "own"), (ALICE, "alice"), (BOB, "bob")):
+            await h.cmd(bot.start, uid, un)
+        await h.cmd(bot.start, ALICE, "alice", chat_type="supergroup", chat_id=-100501)   # group becomes known
+        await h.cmd(bot.start, BOB, "bob", chat_type="supergroup", chat_id=-100502)
+        h.fail_pin.add(-100502)                                    # bot isn't admin there
+
+        assert "Only the owner" in await h.cmd(bot.announce_cmd, ALICE, "alice", "hi")
+        assert "private chat" in await h.cmd(bot.announce_cmd, OWNER, "own", "hi", chat_type="supergroup", chat_id=-100501)
+
+        # no text -> usage
+        upd, m = h.msg(OWNER, "own", "/broadcast")
+        await bot.announce_cmd(upd, h.ctx(OWNER))
+        assert "Usage" in m.reply_text.call_args[0][0]
+
+        # preview, then cancel: nothing is sent
+        upd, m = h.msg(OWNER, "own", "/broadcast Big news\nsecond line")
+        await bot.announce_cmd(upd, h.ctx(OWNER))
+        assert "Big news\nsecond line" in m.reply_text.call_args[0][0]
+        before = len(h.sent)
+        q, _ = await h.press(bot.cb_broadcast, OWNER, "own", "bc:no")
+        assert "Cancelled" in q.edit_message_text.call_args[0][0] and len(h.sent) == before
+
+        # a non-owner can't press the button either
+        upd, m = h.msg(OWNER, "own", "/broadcast Big news")
+        await bot.announce_cmd(upd, h.ctx(OWNER))
+        await h.press(bot.cb_broadcast, ALICE, "alice", "bc:go")
+        assert not any("Announcement" in t for _, t in h.sent)
+
+        # send for real; Bob has blocked the bot
+        h.fail_send[BOB] = Forbidden("blocked")
+        await h.press(bot.cb_broadcast, OWNER, "own", "bc:go")
+        for t in list(h.app.bot_data.get("tasks", ())):
+            await t
+        texts = {c: t for c, t in h.sent if "Announcement" in t}
+        assert -100501 in texts and -100502 in texts and ALICE in texts and BOB not in texts
+        assert "Big news" in texts[-100501]
+        assert [c for c, _ in h.pinned] == [-100501]               # pinned only where allowed
+        summary = [t for c, t in h.sent if c == OWNER and "Announcement sent" in t][0]
+        assert "pinned in 1" in summary and "Pin messages" in summary and "1 could not be reached" in summary
+        assert h.svc.db.one("SELECT dm_ok FROM users WHERE id=?", BOB)["dm_ok"] == 0
+    asyncio.run(run())
+
+
+def test_available_formats_is_public_and_only_lists_permanent_ones():
+    async def run():
+        h = Harness()
+        for uid, un in ((OWNER, "own"), (ALICE, "alice")):
+            await h.cmd(bot.start, uid, un)
+        spec = {"name": "Owner Cup", "rounds": [{"name": "R1", "components": [
+            {"name": "Bat", "dataset": "ipl_batters", "picks_per_team": 1, "criteria": [{"stat": "Runs", "label": "Runs", "better": "high"}]}]}]}
+        h.svc.save_format(OWNER, spec)
+        h.svc.save_format(ALICE, {**spec, "name": "Alice Cup"})
+        out = await h.cmd(bot.availableformats, ALICE, "alice")
+        assert "Owner Cup" in out and "IPL" in out
+        assert "Alice Cup" not in out
     asyncio.run(run())

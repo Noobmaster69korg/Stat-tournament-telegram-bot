@@ -3,7 +3,8 @@ import sqlite3
 from pathlib import Path
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT, name TEXT);
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT, name TEXT, dm_ok INTEGER);
+CREATE TABLE IF NOT EXISTS chats(chat_id INTEGER PRIMARY KEY, title TEXT, active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS hosts(user_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS tournaments(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, host_id INTEGER NOT NULL,
@@ -25,7 +26,8 @@ CREATE TABLE IF NOT EXISTS matches(
   team_a INTEGER NOT NULL, team_b INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'scheduled',
   a_pts INTEGER, b_pts INTEGER, winner_id INTEGER, result TEXT);
 CREATE TABLE IF NOT EXISTS formats(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL);
+  id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL,
+  permanent INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS challenges(
   tournament_id INTEGER PRIMARY KEY, creator_id INTEGER NOT NULL, invited_id INTEGER, chat_id INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'open');
@@ -53,6 +55,11 @@ class DB:
         cols = [r["name"] for r in self.c.execute("PRAGMA table_info(matches)")]
         if "cur_round" not in cols:
             self.c.execute("ALTER TABLE matches ADD COLUMN cur_round INTEGER NOT NULL DEFAULT 0")
+        for table, col, ddl in (("users", "dm_ok", "INTEGER"),
+                                ("formats", "permanent", "INTEGER NOT NULL DEFAULT 0"),
+                                ("formats", "created_at", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in [r["name"] for r in self.c.execute(f"PRAGMA table_info({table})")]:
+                self.c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
         # older versions had one host per tournament in tournaments.host_id: keep them as hosts
         self.c.execute("INSERT OR IGNORE INTO tournament_hosts(tournament_id, user_id) "
                        "SELECT id, host_id FROM tournaments WHERE id NOT IN (SELECT tournament_id FROM challenges)")
