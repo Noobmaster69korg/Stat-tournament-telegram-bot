@@ -422,3 +422,52 @@ def test_owner_deletes_a_builtin_format_via_buttons():
         assert "Deleted" in q.edit_message_text.call_args[0][0]
         assert "ipl_classic.json" not in [r for r, _ in h.svc.list_formats(OWNER)]
     asyncio.run(run())
+
+
+def test_dataset_picker_is_two_steps_and_year_screen_shows_stats():
+    async def run():
+        h = Harness()
+        svc = h.svc
+        for uid, un in ((OWNER, "own"), (HOST, "host")):
+            await h.cmd(bot.start, uid, un)
+        P = lambda data: h.press(bot.cb_fw, HOST, "host", data)
+        t = svc.create_tournament("T", OWNER, "ipl_classic.json")
+        svc.add_tournament_host(t, HOST)
+        await h.cmd(bot.newformat, HOST, "host")
+        await h.type_text(HOST, "host", "Tests")
+        await h.type_text(HOST, "host", "Main")
+        # step 1: competitions
+        await P("fw:grpback")                                              # harmless when already on step 1
+        groups = [g for g, _ in svc.dataset_groups()]
+        q, _ = await P(f"fw:grp:{groups.index('Test')}")
+        labels = [t for t, _ in _buttons(q)]
+        assert "Test Batting (per year)" in labels and "Test All-rounders (per year)" in labels
+        assert not any(l.startswith("ODI") or l.startswith("IPL") for l in labels)    # only the Test datasets
+        assert "⬅️ Back" in labels
+        q, _ = await P("fw:grpback")
+        assert [t for t, _ in _buttons(q)][:3] == ["IPL", "Test", "ODI"]
+        await P(f"fw:grp:{groups.index('Test')}")
+        ds = svc.stats.datasets().index("test_batting")
+        await P(f"fw:ds:{ds}"); await P("fw:pp:1")
+        q, _ = await P("fw:tog:0")                                         # Runs
+        await P("fw:tog:1")                                                # Average
+        await P("fw:cdone"); await P("fw:rounddone")
+        q, _ = await P("fw:finish")
+        q, _ = await P("fw:yl:1")                                          # one round -> saved
+        assert "saved" in q.edit_message_text.call_args[0][0]
+
+        # play it as a /match: the season screen shows Runs | Average for each year
+        ref = [r for r, n in svc.list_formats(HOST) if "Tests" in n][0]
+        for uid, un in ((ALICE, "alice"), (BOB, "bob")):
+            await h.cmd(bot.start, uid, un)
+        tid = svc.create_challenge(ALICE, GROUP, "G", ref, None)
+        mid = svc.accept_challenge(tid, BOB)
+        a = svc.match(mid)["team_a"]
+        await bot.send_free_prompt(h.ctx(ALICE), mid, a)
+        await h.type_text(ALICE, "alice", "V Kohli")
+        idx = h.user_data[ALICE]["sm_cands"]["cands"].index("V Kohli")
+        q, _ = await h.press(bot.cb_free_player, ALICE, "alice", f"sp:{idx}")
+        text = q.edit_message_text.call_args[0][0]
+        assert "Season: Runs | Average" in text and "2023: 671 | 55.91" in text
+        assert "Strike" not in text and "Hundreds" not in text
+    asyncio.run(run())

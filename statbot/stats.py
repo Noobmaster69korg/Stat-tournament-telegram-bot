@@ -19,8 +19,16 @@ class StatDB:
             f = self.root / meta["file"]
             if f.exists():                      # datasets you haven't added yet are skipped
                 self.frames[key] = pd.read_csv(f)
-        self._years = {k: {p: sorted(set(g["Year"].astype(int))) for p, g in df.groupby("Player")}
-                       for k, df in self.frames.items()}
+        self._years = {k: self._index_years(df) for k, df in self.frames.items()}
+
+    @staticmethod
+    def _index_years(df: pd.DataFrame) -> dict[str, list[int]]:
+        """{player: [years]} - done without groupby, which is slow for 10,000+ rows."""
+        pairs = df[["Player", "Year"]].drop_duplicates().sort_values(["Player", "Year"])
+        out: dict[str, list[int]] = {}
+        for player, year in zip(pairs["Player"], pairs["Year"]):
+            out.setdefault(player, []).append(int(year))
+        return out
 
     def datasets(self) -> list[str]:
         return list(self.frames)
@@ -54,6 +62,13 @@ class StatDB:
 
         hits = process.extract(q, names, scorer=score, limit=limit, score_cutoff=min_score)
         return [n for n, _score, _i in hits]
+
+    def season_rows(self, dataset: str, player: str) -> dict[int, dict]:
+        """{year: stats} for every season of the player, missing values as None."""
+        df = self.frames[dataset]
+        sub = df[df.Player == player]
+        return {int(r["Year"]): {k: (None if pd.isna(v) else v) for k, v in r.items()}
+                for r in sub.to_dict("records")}
 
     def years_for(self, dataset: str, player: str) -> list[int]:
         return list(self._years[dataset].get(player, []))

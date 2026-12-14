@@ -47,7 +47,9 @@
         "better": "low"
       }
     },
-    "players": "Batters"
+    "players": "Batters",
+    "group": "IPL",
+    "category": "Batting"
   },
   "ipl_bowlers": {
     "file": "stat_database_folder/clean/ipl_bowlers.csv",
@@ -86,6 +88,890 @@
         "better": "high"
       }
     },
-    "players": "Bowlers"
+    "players": "Bowlers",
+    "group": "IPL",
+    "category": "Bowling"
+  },
+  "test_batting": {
+    "file": "stat_database_folder/clean/test_batting.csv",
+    "label": "Test Batting (per year)",
+    "short": "bat",
+    "stats": {
+      "Runs": {
+        "label": "Runs",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Average",
+        "better": "high",
+        "decimals": 2
+      },
+      "HS_num": {
+        "label": "High score",
+        "better": "high"
+      },
+      "100": {
+        "label": "Hundreds",
+        "better": "high"
+      },
+      "50": {
+        "label": "Fifties",
+        "better": "high"
+      },
+      "50+": {
+        "label": "Fifties and hundreds",
+        "better": "high"
+      },
+      "NO": {
+        "label": "Not outs",
+        "better": "high"
+      },
+      "0": {
+        "label": "Ducks",
+        "better": "low"
+      }
+    },
+    "players": "Test batters",
+    "group": "Test",
+    "category": "Batting"
+  },
+  "test_bowling": {
+    "file": "stat_database_folder/clean/test_bowling.csv",
+    "label": "Test Bowling (per year)",
+    "short": "bowl",
+    "stats": {
+      "Wkts": {
+        "label": "Wickets",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Average",
+        "better": "low",
+        "decimals": 2
+      },
+      "Econ": {
+        "label": "Economy",
+        "better": "low",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "low",
+        "decimals": 2
+      },
+      "5": {
+        "label": "5-wicket hauls",
+        "better": "high"
+      },
+      "10": {
+        "label": "10-wicket matches",
+        "better": "high"
+      }
+    },
+    "players": "Test bowlers",
+    "group": "Test",
+    "category": "Bowling"
+  },
+  "test_allrounder": {
+    "file": "stat_database_folder/clean/test_allrounder.csv",
+    "label": "Test All-rounders (per year)",
+    "short": "all-rounder",
+    "stats": {
+      "Runs": {
+        "label": "Runs",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Batting average",
+        "better": "high",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "high",
+        "decimals": 2
+      },
+      "HS_num": {
+        "label": "High score",
+        "better": "high"
+      },
+      "100": {
+        "label": "Hundreds",
+        "better": "high"
+      },
+      "50": {
+        "label": "Fifties",
+        "better": "high"
+      },
+      "50+": {
+        "label": "Fifties and hundreds",
+        "better": "high"
+      },
+      "NO": {
+        "label": "Not outs",
+        "better": "high"
+      },
+      "0": {
+        "label": "Ducks",
+        "better": "low"
+      },
+      "Wkts": {
+        "label": "Wickets",
+        "better": "high"
+      },
+      "Bowl_Ave": {
+        "label": "Bowling average",
+        "better": "low",
+        "decimals": 2
+      },
+      "Econ": {
+        "label": "Economy",
+        "better": "low",
+        "decimals": 2
+      },
+      "5": {
+        "label": "5-wicket hauls",
+        "better": "high"
+      },
+      "10": {
+        "label": "10-wicket matches",
+        "better": "high"
+      }
+    },
+    "players": "Test all-rounders",
+    "group": "Test",
+    "category": "All-rounders"
+  },
+  "test_wk": {
+    "file": "stat_database_folder/clean/test_wk.csv",
+    "label": "Test Keeping & fielding (per year)",
+    "short": "field",
+    "stats": {
+      "Runs": {
+        "label": "Runs",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Batting average",
+        "better": "high",
+        "decimals": 2
+      },
+      "HS_num": {
+        "label": "High score",
+        "better": "high"
+      },
+      "100": {
+        "label": "Hundreds",
+        "better": "high"
+      },
+      "50": {
+        "label": "Fifties",
+        "better": "high"
+      },
+      "50+": {
+        "label": "Fifties and hundreds",
+        "better": "high"
+      },
+      "NO": {
+        "label": "Not outs",
+        "better": "high"
+      },
+      "0": {
+        "label": "Ducks",
+        "better": "low"
+      },
+      "Dis": {
+        "label": "Dismissals",
+        "better": "high"
+      },
+      "Ct": {
+        "label": "Catches",
+        "better": "high"
+      },
+      "St": {
+        "label": "Stumpings",
+        "better": "high"
+      },
+      "Ct_Wk": {
+        "label": "Catches as keeper",
+        "better": "high"
+      },
+      "Ct_Fi": {
+        "label": "Catches as fielder",
+        "better": "high"
+      },
+      "MD_num": {
+        "label": "Most dismissals in an innings",
+        "better": "high"
+      },
+      "DisPerInns": {
+        "label": "Dismissals per innings",
+        "better": "high",
+        "decimals": 3
+      }
+    },
+    "players": "Test keepers/fielders",
+    "group": "Test",
+    "category": "Keeping & fielding"
+  },
+  "odi_batting": {
+    "file": "stat_database_folder/clean/odi_batting.csv",
+    "label": "ODI Batting (per year)",
+    "short": "bat",
+    "stats": {
+      "Runs": {
+        "label": "Runs",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Average",
+        "better": "high",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "high",
+        "decimals": 2
+      },
+      "HS_num": {
+        "label": "High score",
+        "better": "high"
+      },
+      "100": {
+        "label": "Hundreds",
+        "better": "high"
+      },
+      "50": {
+        "label": "Fifties",
+        "better": "high"
+      },
+      "NO": {
+        "label": "Not outs",
+        "better": "high"
+      },
+      "0": {
+        "label": "Ducks",
+        "better": "low"
+      }
+    },
+    "players": "ODI batters",
+    "group": "ODI",
+    "category": "Batting"
+  },
+  "odi_bowling": {
+    "file": "stat_database_folder/clean/odi_bowling.csv",
+    "label": "ODI Bowling (per year)",
+    "short": "bowl",
+    "stats": {
+      "Wkts": {
+        "label": "Wickets",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Average",
+        "better": "low",
+        "decimals": 2
+      },
+      "Econ": {
+        "label": "Economy",
+        "better": "low",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "low",
+        "decimals": 2
+      },
+      "4": {
+        "label": "4-wicket hauls",
+        "better": "high"
+      },
+      "5": {
+        "label": "5-wicket hauls",
+        "better": "high"
+      }
+    },
+    "players": "ODI bowlers",
+    "group": "ODI",
+    "category": "Bowling"
+  },
+  "odi_allrounder": {
+    "file": "stat_database_folder/clean/odi_allrounder.csv",
+    "label": "ODI All-rounders (per year)",
+    "short": "all-rounder",
+    "stats": {
+      "Runs": {
+        "label": "Runs",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Batting average",
+        "better": "high",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "high",
+        "decimals": 2
+      },
+      "HS_num": {
+        "label": "High score",
+        "better": "high"
+      },
+      "100": {
+        "label": "Hundreds",
+        "better": "high"
+      },
+      "50": {
+        "label": "Fifties",
+        "better": "high"
+      },
+      "NO": {
+        "label": "Not outs",
+        "better": "high"
+      },
+      "0": {
+        "label": "Ducks",
+        "better": "low"
+      },
+      "Wkts": {
+        "label": "Wickets",
+        "better": "high"
+      },
+      "Bowl_Ave": {
+        "label": "Bowling average",
+        "better": "low",
+        "decimals": 2
+      },
+      "Econ": {
+        "label": "Economy",
+        "better": "low",
+        "decimals": 2
+      },
+      "Bowl_SR": {
+        "label": "Bowling strike rate",
+        "better": "low",
+        "decimals": 2
+      },
+      "4": {
+        "label": "4-wicket hauls",
+        "better": "high"
+      },
+      "5": {
+        "label": "5-wicket hauls",
+        "better": "high"
+      }
+    },
+    "players": "ODI all-rounders",
+    "group": "ODI",
+    "category": "All-rounders"
+  },
+  "odi_wk": {
+    "file": "stat_database_folder/clean/odi_wk.csv",
+    "label": "ODI Keeping & fielding (per year)",
+    "short": "field",
+    "stats": {
+      "Runs": {
+        "label": "Runs",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Batting average",
+        "better": "high",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "high",
+        "decimals": 2
+      },
+      "HS_num": {
+        "label": "High score",
+        "better": "high"
+      },
+      "100": {
+        "label": "Hundreds",
+        "better": "high"
+      },
+      "50": {
+        "label": "Fifties",
+        "better": "high"
+      },
+      "NO": {
+        "label": "Not outs",
+        "better": "high"
+      },
+      "0": {
+        "label": "Ducks",
+        "better": "low"
+      },
+      "Dis": {
+        "label": "Dismissals",
+        "better": "high"
+      },
+      "Ct": {
+        "label": "Catches",
+        "better": "high"
+      },
+      "St": {
+        "label": "Stumpings",
+        "better": "high"
+      },
+      "Ct_Wk": {
+        "label": "Catches as keeper",
+        "better": "high"
+      },
+      "Ct_Fi": {
+        "label": "Catches as fielder",
+        "better": "high"
+      },
+      "MD_num": {
+        "label": "Most dismissals in an innings",
+        "better": "high"
+      },
+      "DisPerInns": {
+        "label": "Dismissals per innings",
+        "better": "high",
+        "decimals": 3
+      }
+    },
+    "players": "ODI keepers/fielders",
+    "group": "ODI",
+    "category": "Keeping & fielding"
+  },
+  "t20i_batting": {
+    "file": "stat_database_folder/clean/t20i_batting.csv",
+    "label": "T20I Batting (per year)",
+    "short": "bat",
+    "stats": {
+      "Runs": {
+        "label": "Runs",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Average",
+        "better": "high",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "high",
+        "decimals": 2
+      },
+      "HS_num": {
+        "label": "High score",
+        "better": "high"
+      },
+      "100": {
+        "label": "Hundreds",
+        "better": "high"
+      },
+      "50": {
+        "label": "Fifties",
+        "better": "high"
+      },
+      "4s": {
+        "label": "Fours",
+        "better": "high"
+      },
+      "6s": {
+        "label": "Sixes",
+        "better": "high"
+      },
+      "NO": {
+        "label": "Not outs",
+        "better": "high"
+      },
+      "0": {
+        "label": "Ducks",
+        "better": "low"
+      }
+    },
+    "players": "T20I batters",
+    "group": "T20I",
+    "category": "Batting"
+  },
+  "t20i_bowling": {
+    "file": "stat_database_folder/clean/t20i_bowling.csv",
+    "label": "T20I Bowling (per year)",
+    "short": "bowl",
+    "stats": {
+      "Wkts": {
+        "label": "Wickets",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Average",
+        "better": "low",
+        "decimals": 2
+      },
+      "Econ": {
+        "label": "Economy",
+        "better": "low",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "low",
+        "decimals": 2
+      },
+      "4": {
+        "label": "4-wicket hauls",
+        "better": "high"
+      },
+      "5": {
+        "label": "5-wicket hauls",
+        "better": "high"
+      },
+      "Mdns": {
+        "label": "Maidens",
+        "better": "high"
+      }
+    },
+    "players": "T20I bowlers",
+    "group": "T20I",
+    "category": "Bowling"
+  },
+  "t20i_allrounder": {
+    "file": "stat_database_folder/clean/t20i_allrounder.csv",
+    "label": "T20I All-rounders (per year)",
+    "short": "all-rounder",
+    "stats": {
+      "Runs": {
+        "label": "Runs",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Batting average",
+        "better": "high",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "high",
+        "decimals": 2
+      },
+      "HS_num": {
+        "label": "High score",
+        "better": "high"
+      },
+      "100": {
+        "label": "Hundreds",
+        "better": "high"
+      },
+      "50": {
+        "label": "Fifties",
+        "better": "high"
+      },
+      "4s": {
+        "label": "Fours",
+        "better": "high"
+      },
+      "6s": {
+        "label": "Sixes",
+        "better": "high"
+      },
+      "NO": {
+        "label": "Not outs",
+        "better": "high"
+      },
+      "0": {
+        "label": "Ducks",
+        "better": "low"
+      },
+      "Wkts": {
+        "label": "Wickets",
+        "better": "high"
+      },
+      "Bowl_Ave": {
+        "label": "Bowling average",
+        "better": "low",
+        "decimals": 2
+      },
+      "Econ": {
+        "label": "Economy",
+        "better": "low",
+        "decimals": 2
+      },
+      "Bowl_SR": {
+        "label": "Bowling strike rate",
+        "better": "low",
+        "decimals": 2
+      },
+      "4": {
+        "label": "4-wicket hauls",
+        "better": "high"
+      },
+      "5": {
+        "label": "5-wicket hauls",
+        "better": "high"
+      },
+      "Mdns": {
+        "label": "Maidens",
+        "better": "high"
+      }
+    },
+    "players": "T20I all-rounders",
+    "group": "T20I",
+    "category": "All-rounders"
+  },
+  "t20i_wk": {
+    "file": "stat_database_folder/clean/t20i_wk.csv",
+    "label": "T20I Keeping & fielding (per year)",
+    "short": "field",
+    "stats": {
+      "Runs": {
+        "label": "Runs",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Batting average",
+        "better": "high",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "high",
+        "decimals": 2
+      },
+      "HS_num": {
+        "label": "High score",
+        "better": "high"
+      },
+      "100": {
+        "label": "Hundreds",
+        "better": "high"
+      },
+      "50": {
+        "label": "Fifties",
+        "better": "high"
+      },
+      "4s": {
+        "label": "Fours",
+        "better": "high"
+      },
+      "6s": {
+        "label": "Sixes",
+        "better": "high"
+      },
+      "NO": {
+        "label": "Not outs",
+        "better": "high"
+      },
+      "0": {
+        "label": "Ducks",
+        "better": "low"
+      },
+      "Dis": {
+        "label": "Dismissals",
+        "better": "high"
+      },
+      "Ct": {
+        "label": "Catches",
+        "better": "high"
+      },
+      "St": {
+        "label": "Stumpings",
+        "better": "high"
+      },
+      "Ct_Wk": {
+        "label": "Catches as keeper",
+        "better": "high"
+      },
+      "Ct_Fi": {
+        "label": "Catches as fielder",
+        "better": "high"
+      },
+      "MD_num": {
+        "label": "Most dismissals in an innings",
+        "better": "high"
+      },
+      "DisPerInns": {
+        "label": "Dismissals per innings",
+        "better": "high",
+        "decimals": 3
+      }
+    },
+    "players": "T20I keepers/fielders",
+    "group": "T20I",
+    "category": "Keeping & fielding"
+  },
+  "odiWC_batting": {
+    "file": "stat_database_folder/clean/odiWC_batting.csv",
+    "label": "ODI World Cup Batting (per tournament)",
+    "short": "bat",
+    "stats": {
+      "Runs": {
+        "label": "Runs",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Average",
+        "better": "high",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "high",
+        "decimals": 2
+      },
+      "HS_num": {
+        "label": "High score",
+        "better": "high"
+      },
+      "100": {
+        "label": "Hundreds",
+        "better": "high"
+      },
+      "50": {
+        "label": "Fifties",
+        "better": "high"
+      },
+      "NO": {
+        "label": "Not outs",
+        "better": "high"
+      },
+      "0": {
+        "label": "Ducks",
+        "better": "low"
+      }
+    },
+    "players": "ODI WC batters",
+    "group": "ODI World Cup",
+    "category": "Batting"
+  },
+  "odiWC_bowling": {
+    "file": "stat_database_folder/clean/odiWC_bowling.csv",
+    "label": "ODI World Cup Bowling (per tournament)",
+    "short": "bowl",
+    "stats": {
+      "Wkts": {
+        "label": "Wickets",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Average",
+        "better": "low",
+        "decimals": 2
+      },
+      "Econ": {
+        "label": "Economy",
+        "better": "low",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "low",
+        "decimals": 2
+      },
+      "4": {
+        "label": "4-wicket hauls",
+        "better": "high"
+      },
+      "5": {
+        "label": "5-wicket hauls",
+        "better": "high"
+      },
+      "Mdns": {
+        "label": "Maidens",
+        "better": "high"
+      }
+    },
+    "players": "ODI WC bowlers",
+    "group": "ODI World Cup",
+    "category": "Bowling"
+  },
+  "t20WC_batting": {
+    "file": "stat_database_folder/clean/t20WC_batting.csv",
+    "label": "T20 World Cup Batting (per tournament)",
+    "short": "bat",
+    "stats": {
+      "Runs": {
+        "label": "Runs",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Average",
+        "better": "high",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "high",
+        "decimals": 2
+      },
+      "HS_num": {
+        "label": "High score",
+        "better": "high"
+      },
+      "100": {
+        "label": "Hundreds",
+        "better": "high"
+      },
+      "50": {
+        "label": "Fifties",
+        "better": "high"
+      },
+      "4s": {
+        "label": "Fours",
+        "better": "high"
+      },
+      "6s": {
+        "label": "Sixes",
+        "better": "high"
+      },
+      "NO": {
+        "label": "Not outs",
+        "better": "high"
+      },
+      "0": {
+        "label": "Ducks",
+        "better": "low"
+      }
+    },
+    "players": "T20 WC batters",
+    "group": "T20 World Cup",
+    "category": "Batting"
+  },
+  "t20WC_bowling": {
+    "file": "stat_database_folder/clean/t20WC_bowling.csv",
+    "label": "T20 World Cup Bowling (per tournament)",
+    "short": "bowl",
+    "stats": {
+      "Wkts": {
+        "label": "Wickets",
+        "better": "high"
+      },
+      "Ave": {
+        "label": "Average",
+        "better": "low",
+        "decimals": 2
+      },
+      "Econ": {
+        "label": "Economy",
+        "better": "low",
+        "decimals": 2
+      },
+      "SR": {
+        "label": "Strike rate",
+        "better": "low",
+        "decimals": 2
+      },
+      "4": {
+        "label": "4-wicket hauls",
+        "better": "high"
+      },
+      "5": {
+        "label": "5-wicket hauls",
+        "better": "high"
+      },
+      "Mdns": {
+        "label": "Maidens",
+        "better": "high"
+      }
+    },
+    "players": "T20 WC bowlers",
+    "group": "T20 World Cup",
+    "category": "Bowling"
   }
 }

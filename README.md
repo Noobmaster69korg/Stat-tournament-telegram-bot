@@ -10,6 +10,20 @@ Roles: **Owner** (you) -> **Hosts** (assigned per tournament; a tournament can h
 2. Copy `.env.example` to `.env` and fill in `BOT_TOKEN` (from @BotFather) and `OWNER_ID` (from @userinfobot)
 3. `python run_bot.py`  (leave the window open; Ctrl+C stops it)
 
+## Databases
+Raw Statsguru files go in `stat_database_folder/` as `stat_<format>_<category>.csv` (or `.xlsx` for the merged
+all-rounder / keeper files). Then run `python tools/prepare_data.py` (needs `pip install openpyxl`): it cleans every
+file into `stat_database_folder/clean/`. Each dataset is registered in `datasets.json` (label, group, category and the
+stats players can be compared on). Scrape new ones with `tools/statsguru_console_scraper.js` (browser console).
+
+Players are identified by their Cricinfo id: the same player has the same name in every file ("V Kohli"), and when two
+different players share a name the country is kept ("Imran Khan (PAK)", and "#id" if even that clashes).
+
+Datasets now: IPL (batting, bowling), and for Test / ODI / T20I: batting, bowling, all-rounders, keeping & fielding,
+plus ODI and T20 World Cup batting and bowling. The format builder asks for the competition first, then the category.
+
+When a player picks a season, the screen lists every season of that player with the stats of that comparison only.
+
 ## Formats: rounds and comparisons
 A format is a list of **rounds**, played in order. A round has one or more **comparisons** (e.g. batters AND
 bowlers), each with its own data, number of picks per team and stats. Every stat won = 1 point, and a round's

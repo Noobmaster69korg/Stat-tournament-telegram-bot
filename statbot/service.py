@@ -283,6 +283,13 @@ class Service:
     def dataset_label(self, key: str) -> str:
         return self.stats.registry[key]["label"]
 
+    def dataset_groups(self) -> list[tuple[str, list[str]]]:
+        """[(group, [dataset keys])] in the order of datasets.json, e.g. ('Test', ['test_batting', ...])."""
+        out: dict[str, list[str]] = {}
+        for k in self.stats.datasets():
+            out.setdefault(self.stats.registry[k].get("group", "Other"), []).append(k)
+        return list(out.items())
+
     def dataset_short(self, key: str) -> str:
         return self.stats.registry[key].get("short", key)
 
@@ -406,6 +413,23 @@ class Service:
     def year_options(self, mid: int, team_id: int, dataset: str, player: str) -> list[tuple[int, str | None]]:
         """Every season the player has, each with None (pickable) or the reason it is blocked."""
         return [(y, self.year_allowed(mid, team_id, y, dataset, player)) for y in self.stats.years_for(dataset, player)]
+
+    def year_stats_text(self, mid: int, team_id: int, player: str, opts) -> str:
+        """One line per season with only the stats of the comparison being picked for right now."""
+        need = self.next_need(mid, team_id)
+        if not need:
+            return ""
+        comp = need[2]
+        recs = self.stats.season_rows(comp.dataset, player)
+        lines = ["Season: " + " | ".join(c.label for c in comp.criteria)]
+        for year, why in opts:
+            rec = recs.get(year, {})
+            vals = []
+            for c in comp.criteria:
+                v = rec.get("HS") if c.stat == "HS_num" and rec.get("HS") is not None else rec.get(c.stat)
+                vals.append("-" if v is None else (str(v) if isinstance(v, str) else f"{v:.{c.decimals}f}"))
+            lines.append(("🚫" if why else "") + f"{year}: " + " | ".join(vals))
+        return "\n".join(lines)
 
     def allowed_years(self, mid: int, team_id: int, dataset: str, player: str) -> list[int]:
         return [y for y in self.stats.years_for(dataset, player) if not self.year_allowed(mid, team_id, y, dataset, player)]

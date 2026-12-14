@@ -449,3 +449,64 @@ def test_hidden_rounds_are_revealed_even_if_the_last_round_is_also_tied(svc):
 def test_invalid_reveal_value_is_rejected(svc):
     with pytest.raises(UserError):
         svc.save_format(U1, _spec(reveal="later"))
+
+
+# ------------------------------------------------------------- the 16 new datasets (v13)
+def test_all_datasets_load_and_every_registered_stat_exists(svc):
+    import pandas as pd
+    stats = svc.stats
+    assert len(stats.datasets()) == 18                                    # 2 IPL + 16 international
+    for key in stats.datasets():
+        cols = set(stats.frames[key].columns)
+        reg = stats.registry[key]
+        assert {"Player", "Year"} <= cols and reg.get("group") and reg.get("category"), key
+        for stat in reg["stats"]:
+            assert stat in cols, f"{key}: stat {stat} has no column"
+            assert pd.to_numeric(stats.frames[key][stat], errors="coerce").notna().any(), f"{key}: {stat} is empty"
+    groups = dict(svc.dataset_groups())
+    assert list(groups) == ["IPL", "Test", "ODI", "T20I", "ODI World Cup", "T20 World Cup"]
+    assert len(groups["Test"]) == 4 and len(groups["ODI World Cup"]) == 2
+
+
+def test_international_names_are_unique_and_match_across_files(svc):
+    stats = svc.stats
+    # the same player has the same name in batting, bowling, all-rounder and keeper files
+    for key in ("test_batting", "test_allrounder", "test_wk", "odi_batting", "t20i_batting"):
+        assert "V Kohli" in stats._years[key], key
+    ids = {}
+    for key, df in stats.frames.items():
+        if "PlayerID" not in df.columns:
+            continue
+        for pid, name in zip(df.PlayerID, df.Player):
+            assert ids.setdefault(pid, name) == name                       # one id -> one name, everywhere
+    names = {}
+    for pid, name in ids.items():
+        assert names.setdefault(name, pid) == pid                          # one name -> one id
+    assert any(n.startswith("Imran Khan (") for n in names)                # clashing names keep the country
+    assert "Imran Khan" not in names
+
+
+def test_known_values_in_new_data(svc):
+    assert svc.stats.get("odiWC_batting", "V Kohli", 2023)["Runs"] == 765
+    k = svc.stats.get("test_batting", "V Kohli", 2023)
+    assert (k["Runs"], k["Ave"]) == (671, 55.91)
+    dh = svc.stats.get("test_wk", "MS Dhoni", 2006)
+    assert (dh["Dis"], dh["Ct"], dh["St"], dh["MD_num"]) == (44, 36, 8, 4)
+    assert svc.stats.get("test_bowling", "SK Warne", 2005)["Wkts"] == 96
+
+
+def test_year_stats_text_shows_only_the_rounds_stats(svc):
+    comp = {"name": "Test batters", "dataset": "test_batting", "picks_per_team": 1,
+            "criteria": [{"stat": "Runs", "label": "Runs", "better": "high", "decimals": 0},
+                         {"stat": "Ave", "label": "Average", "better": "high", "decimals": 2}]}
+    spec = _spec(rounds=[{"name": "R", "components": [comp]}])
+    tid = svc.create_challenge(U1, -100, "G", svc.save_format(U1, spec), invited_id=None)
+    mid = svc.accept_challenge(tid, U2)
+    a = svc.match(mid)["team_a"]
+    opts = svc.free_year_options(mid, a, "V Kohli")
+    text = svc.year_stats_text(mid, a, "V Kohli", opts)
+    lines = text.splitlines()
+    assert lines[0] == "Season: Runs | Average"                            # only this round's categories
+    assert "2023: 671 | 55.91" in lines
+    assert "Hundreds" not in text and "Strike" not in text
+    assert len(lines) == 1 + len(opts)

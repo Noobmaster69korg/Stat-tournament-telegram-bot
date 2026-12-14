@@ -480,8 +480,8 @@ async def cb_pick_player(update, ctx):
     ctx.user_data["yn_player"] = entry["player"]
     rows = _year_rows(opts, lambda y: f"py:{mid}:{team_id}:{sid}:{y}", lambda y: f"yn:{mid}:{team_id}:{y}")
     rows.append([Btn("⬅️ Back", callback_data=f"pb:{mid}:{team_id}")])
-    await q.edit_message_text(f"{entry['player']} - which season?\n(🚫 = can't be used, tap it to see why)",
-                              reply_markup=Kb(rows))
+    await q.edit_message_text(f"{entry['player']} - which season?\n\n{s.year_stats_text(mid, team_id, entry['player'], opts)}\n\n"
+                              f"(🚫 = can't be used, tap it to see why)", reply_markup=Kb(rows))
 
 
 @handler
@@ -751,10 +751,19 @@ async def fw_pick_dataset(update, ctx) -> None:
         fb["cur"]["dataset"] = dss[0]
         await fw_pick_count(update, ctx)
         return
-    rows = [[Btn(s.dataset_label(d), callback_data=f"fw:ds:{i}")] for i, d in enumerate(dss)]
+    groups = s.dataset_groups()
+    head = f"{rnd['name']} - comparison {len(rnd['components']) + 1}: which players are compared?\n"
+    if len(groups) > 1 and fb["cur"].get("group") is None:           # step 1: the competition / format
+        rows = [[Btn(g, callback_data=f"fw:grp:{i}")] for i, (g, _) in enumerate(groups)]
+        rows.append([Btn("✖ Discard this comparison", callback_data="fw:cdiscard")])
+        await _say(update, head + "First pick the competition or format.", Kb(rows))
+        return
+    keys = groups[fb["cur"]["group"]][1] if len(groups) > 1 else dss      # step 2: batting / bowling / ...
+    rows = [[Btn(s.dataset_label(d), callback_data=f"fw:ds:{dss.index(d)}")] for d in keys]
+    if len(groups) > 1:
+        rows.append([Btn("⬅️ Back", callback_data="fw:grpback")])
     rows.append([Btn("✖ Discard this comparison", callback_data="fw:cdiscard")])
-    await _say(update, f"{rnd['name']} - comparison {len(rnd['components']) + 1}: which players are compared?\n"
-                       f"(Pick the data they come from.)", Kb(rows))
+    await _say(update, head + "Pick the data they come from.", Kb(rows))
 
 
 async def fw_pick_count(update, ctx) -> None:
@@ -854,7 +863,13 @@ async def cb_fw(update, ctx):
     parts = q.data.split(":")
     action, cur = parts[1], fb.get("cur")
 
-    if action == "ds":
+    if action == "grp":
+        cur["group"] = int(parts[2])
+        await fw_pick_dataset(update, ctx)
+    elif action == "grpback":
+        cur["group"] = None
+        await fw_pick_dataset(update, ctx)
+    elif action == "ds":
         cur["dataset"] = s.stats.datasets()[int(parts[2])]
         await fw_pick_count(update, ctx)
     elif action == "pp":
@@ -1116,8 +1131,8 @@ async def cb_free_player(update, ctx):
     ctx.user_data["yn_player"] = player
     rows = _year_rows(opts, lambda y: f"sy:{y}", lambda y: f"yn:{info['mid']}:{info['team']}:{y}")
     rows.append([Btn("⬅️ Back", callback_data="sb")])
-    await q.edit_message_text(f"{player}: which season?\n(🚫 = can't be used, tap it to see why)",
-                              reply_markup=Kb(rows))
+    await q.edit_message_text(f"{player}: which season?\n\n{s.year_stats_text(info['mid'], info['team'], player, opts)}\n\n"
+                              f"(🚫 = can't be used, tap it to see why)", reply_markup=Kb(rows))
 
 
 @handler
