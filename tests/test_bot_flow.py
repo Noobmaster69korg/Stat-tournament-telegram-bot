@@ -547,3 +547,54 @@ def test_available_formats_is_public_and_only_lists_permanent_ones():
         assert "Owner Cup" in out and "IPL" in out
         assert "Alice Cup" not in out
     asyncio.run(run())
+
+
+def test_squaddetails_and_delete_commands_through_handlers():
+    async def run():
+        h = Harness()
+        for uid, un in ((OWNER, "own"), (HOST, "host"), (ALICE, "alice"), (BOB, "bob")):
+            await h.cmd(bot.start, uid, un)
+        await h.cmd(bot.newtournament, OWNER, "own", "Test", "Cup")
+        await h.press(bot.cb_newtournament, OWNER, "own", "nt:0")
+        await h.cmd(bot.addhost, OWNER, "own", "1", "@host")
+        await h.cmd(bot.addteam, HOST, "host", "1", "@alice", "Team", "Alpha")
+        await h.cmd(bot.addteam, HOST, "host", "1", "@bob", "Beta")
+        await h.cmd(bot.linkgroup, HOST, "host", "1", chat_type="supergroup", chat_id=GROUP)
+        await h.add_player(ALICE, "alice", 1, "kohli", "V Kohli")
+
+        # strikethrough helper and the squad text
+        assert bot.strike("ab") == "a̶b̶"
+        out = await h.cmd(bot.squaddetails, BOB, "bob", "1", "team", "alpha", chat_type="supergroup", chat_id=GROUP)
+        assert "V Kohli" in out and "Team owner" in out and "Years used" in out and "alice" in out.lower()
+        assert "linked" in await h.cmd(bot.squaddetails, BOB, "bob", "1", "Team", "Alpha",
+                                       chat_type="supergroup", chat_id=-999)      # a group that isn't linked
+        assert "linked" in await h.cmd(bot.squaddetails, 99, "stranger", "1", "Beta")  # a stranger in DM
+        assert "Teams:" in await h.cmd(bot.squaddetails, ALICE, "alice", "1", "Zeta")
+
+        # exhausted years are struck out
+        h.svc.set_setting(1, "maxyear_tourn", "1")
+        mid = h.svc.create_match(1, 1, 2)
+        h.svc.db.run("UPDATE matches SET status='done' WHERE id=?", mid)
+        h.svc.db.run("INSERT INTO picks(match_id,team_id,stage,slot,dataset,player,year) VALUES(?,?,?,?,?,?,?)",
+                     mid, 1, 0, 0, "ipl_batters", "V Kohli", 2016)
+        out = await h.cmd(bot.squaddetails, ALICE, "alice", "1", "Team", "Alpha")
+        assert "exhausted" in out and bot.strike("V Kohli 2016 (") in out
+
+        # deletions: owner only, confirmation first
+        assert "Only the owner" in await h.cmd(bot.deletetournament, HOST, "host", "1")
+        assert "permanently" in await h.cmd(bot.deletetournament, OWNER, "own", "1")
+        q, _ = await h.press(bot.cb_confirm_delete, OWNER, "own", "dx:no")
+        assert "nothing was deleted" in q.edit_message_text.call_args[0][0] and h.svc.tournament(1)
+        assert "Remove team" in await h.cmd(bot.removeteam, HOST, "host", "2")
+        q, _ = await h.press(bot.cb_confirm_delete, OWNER, "own", "dx:tm:2")
+        assert "removed" in q.edit_message_text.call_args[0][0]
+        assert any(c == BOB and "was removed" in t for c, t in h.sent)
+        assert "now belongs to" in await h.cmd(bot.changeowner, HOST, "host", "1", "@bob")
+        q, _ = await h.press(bot.cb_confirm_delete, OWNER, "own", "dx:t:1")
+        assert "deleted" in q.edit_message_text.call_args[0][0]
+        try:
+            h.svc.tournament(1)
+            assert False, "tournament should be gone"
+        except Exception as e:
+            assert "No tournament" in str(e)
+    asyncio.run(run())

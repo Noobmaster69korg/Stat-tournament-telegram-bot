@@ -111,3 +111,13 @@ the number of groups and members, and sends only after you press **Send to every
 - Formats built by the **owner** are permanent and shown to everybody in `/availableformats` (built-ins included).
 - Formats built by anyone else are **temporary**: usable by their maker (and visible to the owner), deleted automatically after 7 days unless a tournament or match is using them. They never appear in `/availableformats`.
 - `/myformats` still lists what you can delete.
+
+## Removing things and squad details
+
+Owner commands (hosts can use the team/fixture ones only before a match has started):
+
+- `/deletetournament <id>` deletes a tournament with its teams, squads, matches, hosts and linked groups (asks to confirm).
+- `/removeteam <team id>` removes a team and its matches (team ids are in `/teams <id>`). Also `/changeowner <team id> @user` to give a team to someone else, `/deletematch <match id>` to delete a fixture, `/unlinkgroup`, `/removehost` as before.
+- **Built-in formats** (like IPL Classic) can always be removed with `/myformats`: they are only hidden, tournaments already using them keep working. `/restoreformats` brings them back. A **custom** format used by a tournament can't be deleted until that tournament is deleted (the error names the tournament).
+
+Anyone in a group linked to a tournament can use `/squaddetails <tournament id> <squad name>` to see the squad's players, team owner and the years it has used. Years used up to the tournament limit are struck out. Only finished matches count, so picks are never revealed early. The owner, hosts and team owners can also use it in DM.

@@ -561,3 +561,88 @@ def test_broadcast_targets(svc):
     groups, users = svc.broadcast_targets()
     assert sorted(groups) == [-1003, -1001]
     assert U1 in users and OWNER not in users and U2 not in users            # owner and blocked users left out
+
+
+# ---------------------------------------------------------------- v15: removing things, squad details
+def test_builtin_format_can_be_hidden_even_if_a_tournament_uses_it_and_restored(svc):
+    tid = svc.create_tournament("T", OWNER, "ipl_classic.json")
+    assert svc.delete_format(OWNER, "ipl_classic.json")                      # used, but hiding is harmless
+    assert "ipl_classic.json" not in [r for r, _ in svc.list_formats(OWNER)]
+    assert svc.format_by_ref(svc.tournament(tid)["format_file"]).name        # the tournament still works
+    assert svc.restore_builtin_formats(OWNER) == 1
+    assert "ipl_classic.json" in [r for r, _ in svc.list_formats(OWNER)]
+    with pytest.raises(UserError):
+        svc.restore_builtin_formats(U1)
+
+
+def test_custom_format_in_use_names_the_tournament_and_frees_up_after_deleting_it(svc):
+    ref = svc.save_format(OWNER, _spec(name="Mine"))
+    tid = svc.create_tournament("T", OWNER, ref)
+    with pytest.raises(UserError, match=f"#{tid}"):
+        svc.delete_format(OWNER, ref)
+    with pytest.raises(UserError):
+        svc.delete_tournament(HOST, tid)                                      # owner only
+    assert svc.delete_tournament(OWNER, tid) == "T"
+    assert svc.delete_format(OWNER, ref) == "Mine"
+
+
+def test_delete_tournament_removes_everything_that_belongs_to_it(svc):
+    tid, ta, tb, mid = setup_match(svc, A_SQUAD, B_SQUAD)
+    svc.link_group(tid, -5, "G")
+    svc.start_match(mid)
+    pick_all(svc, mid, ta)
+    other = new_tournament(svc)
+    svc.delete_tournament(OWNER, tid)
+    for table, col in (("teams", "tournament_id"), ("matches", "tournament_id"), ("groups", "tournament_id"),
+                       ("tournament_hosts", "tournament_id")):
+        assert svc.db.one(f"SELECT COUNT(*) n FROM {table} WHERE {col}=?", tid)["n"] == 0
+    assert svc.db.one("SELECT COUNT(*) n FROM squad")["n"] == 0
+    assert svc.db.one("SELECT COUNT(*) n FROM picks")["n"] == 0
+    assert svc.tournament(other)                                              # others untouched
+    with pytest.raises(UserError):
+        svc.tournament(tid)
+
+
+def test_remove_team_change_owner_and_delete_match_permissions(svc):
+    tid, ta, tb, mid = setup_match(svc, A_SQUAD, B_SQUAD)
+    with pytest.raises(UserError):
+        svc.remove_team(HOST2, ta)                                            # not a host of this tournament
+    with pytest.raises(UserError, match="already has matches"):
+        svc.remove_team(HOST, ta)                                             # hosts only before matches exist
+    assert svc.set_team_owner(HOST, ta, U2) == U1                             # a host may reassign
+    with pytest.raises(UserError):
+        svc.set_team_owner(HOST, ta, U2)
+    with pytest.raises(UserError):
+        svc.set_team_owner(HOST2, ta, U1)
+    svc.start_match(mid)
+    with pytest.raises(UserError):
+        svc.delete_match(HOST, mid)                                           # started: owner only
+    svc.delete_match(OWNER, mid)
+    assert svc.matches_of(tid) == []
+    assert svc.remove_team(HOST, ta) == ("Alpha", 0)                          # no matches now: host may remove
+    m2 = svc.create_match(tid, tb, svc.add_team(tid, "Gamma", U1))
+    assert svc.remove_team(OWNER, tb) == ("Beta", 1)                          # owner removes team and its match
+    assert svc.db.one("SELECT 1 FROM matches WHERE id=?", m2) is None
+    assert [t["name"] for t in svc.teams_of(tid)] == ["Gamma"]
+
+
+def test_squad_usage_counts_only_finished_matches_and_squad_access(svc):
+    tid, ta, tb, mid = setup_match(svc, A_SQUAD, B_SQUAD, maxyear_tourn=1, maxyear_match=1)
+    svc.start_match(mid)
+    pick_all(svc, mid, ta)
+    assert svc.squad_usage(tid, ta) == []                                     # nothing leaks while the match runs
+    pick_all(svc, mid, tb)
+    out = svc.resolve(mid)
+    while not out.finished:
+        for team in (ta, tb):
+            pick_all(svc, mid, team)
+        out = svc.resolve(mid)
+    use = svc.squad_usage(tid, ta)
+    assert use and all(u["n"] == 1 for u in use)
+    assert svc.find_team_by_name(tid, "  alpha ")["id"] == ta
+    with pytest.raises(UserError, match="Teams: Alpha, Beta"):
+        svc.find_team_by_name(tid, "Nope")
+    svc.link_group(tid, -77, "G")
+    assert svc.can_see_squad(U2, -77, True, tid) and not svc.can_see_squad(U2, -78, True, tid)
+    assert svc.can_see_squad(U1, U1, False, tid) and svc.can_see_squad(HOST, HOST, False, tid)
+    assert not svc.can_see_squad(99, 99, False, tid)

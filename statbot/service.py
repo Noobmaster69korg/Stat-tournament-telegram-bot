@@ -235,16 +235,30 @@ class Service:
             if not (self.formats_dir / ref).exists():
                 raise UserError("That format doesn't exist (anymore).")
             name = MatchFormat.load(self.formats_dir / ref).name
-        in_use = self.db.one(
-            "SELECT 1 FROM tournaments t WHERE t.format_file=? AND (t.id NOT IN (SELECT tournament_id FROM challenges) "
-            "OR t.id IN (SELECT tournament_id FROM challenges WHERE status IN ('open','playing')))", ref)
-        if in_use:
-            raise UserError(f"'{name}' is used by a tournament or a match in progress, so it can't be deleted.")
         if ref.startswith("db:"):
+            used = self.tournaments_using_format(ref)
+            if used:
+                ids = ", ".join(f"#{t['id']}" for t in used[:8])
+                raise UserError(f"'{name}' is used by tournament(s) or a match in progress ({ids}), so it can't be "
+                                f"deleted. The owner can remove a tournament with /deletetournament <id> first.")
             self.db.run("DELETE FROM formats WHERE id=?", int(ref[3:]))
         else:
+            # a built-in is only hidden from the lists; tournaments already using it keep working
             self.db.run("INSERT OR IGNORE INTO hidden_formats(ref) VALUES(?)", ref)
         return name
+
+    def tournaments_using_format(self, ref: str):
+        return self.db.all(
+            "SELECT t.id, t.name FROM tournaments t WHERE t.format_file=? AND (t.id NOT IN "
+            "(SELECT tournament_id FROM challenges) OR t.id IN "
+            "(SELECT tournament_id FROM challenges WHERE status IN ('open','playing'))) ORDER BY t.id", ref)
+
+    def restore_builtin_formats(self, uid: int) -> int:
+        if not self.is_owner(uid):
+            raise UserError("Only the owner can do that.")
+        n = len(self.db.all("SELECT ref FROM hidden_formats"))
+        self.db.run("DELETE FROM hidden_formats")
+        return n
 
     def describe_format(self, fmt: MatchFormat) -> str:
         lines = []
@@ -603,6 +617,89 @@ class Service:
         msgs.append(("🏆 " if winner else "🤝 ") + result)
         self.db.run("UPDATE matches SET status='done', winner_id=?, result=? WHERE id=?", winner, result, m["id"])
         return Outcome(msgs, finished=True)
+
+    # ---------------- removing things ----------------
+    def _drop_matches(self, mids: list[int]) -> None:
+        for mid in mids:
+            self.db.run("DELETE FROM picks WHERE match_id=?", mid)
+            self.db.run("DELETE FROM held_messages WHERE match_id=?", mid)
+            self.db.run("DELETE FROM matches WHERE id=?", mid)
+
+    def delete_tournament(self, uid: int, tid: int) -> str:
+        if not self.is_owner(uid):
+            raise UserError("Only the owner can delete a tournament.")
+        t = self.tournament(tid)
+        if self.is_single(tid):
+            raise UserError("That is a friendly match, not a tournament.")
+        self._drop_matches([m["id"] for m in self.matches_of(tid)])
+        for tm in self.teams_of(tid):
+            self.db.run("DELETE FROM squad WHERE team_id=?", tm["id"])
+        for table in ("teams", "groups", "tournament_hosts"):
+            self.db.run(f"DELETE FROM {table} WHERE tournament_id=?", tid)
+        self.db.run("DELETE FROM tournaments WHERE id=?", tid)
+        return t["name"]
+
+    def _team_matches(self, team_id: int):
+        return self.db.all("SELECT * FROM matches WHERE team_a=? OR team_b=?", team_id, team_id)
+
+    def remove_team(self, uid: int, team_id: int) -> tuple[str, int]:
+        """The owner may remove any team; a host only a team that has no matches yet. -> (team name, matches removed)."""
+        tm = self.team(team_id)
+        ms = self._team_matches(team_id)
+        if not self.is_owner(uid):
+            self.require_host_of(uid, tm["tournament_id"])
+            if ms:
+                raise UserError(f"{tm['name']} already has matches. Only the owner can remove it "
+                                f"(its matches are removed too).")
+        self._drop_matches([m["id"] for m in ms])
+        self.db.run("DELETE FROM squad WHERE team_id=?", team_id)
+        self.db.run("DELETE FROM teams WHERE id=?", team_id)
+        return tm["name"], len(ms)
+
+    def set_team_owner(self, uid: int, team_id: int, new_owner: int) -> int:
+        """Give the team to somebody else. -> the previous owner's id."""
+        tm = self.team(team_id)
+        if not self.is_owner(uid):
+            self.require_host_of(uid, tm["tournament_id"])
+        if tm["owner_id"] == new_owner:
+            raise UserError("That person already owns the team.")
+        if self.is_single(tm["tournament_id"]):
+            raise UserError("Friendly-match teams can't be reassigned.")
+        self.db.run("UPDATE teams SET owner_id=? WHERE id=?", new_owner, team_id)
+        return tm["owner_id"]
+
+    def delete_match(self, uid: int, mid: int) -> None:
+        m = self.match(mid)
+        if not self.is_owner(uid):
+            self.require_host_of(uid, m["tournament_id"])
+            if m["status"] != "scheduled":
+                raise UserError("That match has already started. Only the owner can delete it.")
+        self._drop_matches([mid])
+
+    # ---------------- squad details ----------------
+    def find_team_by_name(self, tid: int, name: str):
+        want = " ".join(name.split()).casefold()
+        for tm in self.teams_of(tid):
+            if " ".join(tm["name"].split()).casefold() == want:
+                return tm
+        names = ", ".join(tm["name"] for tm in self.teams_of(tid)) or "(no teams yet)"
+        raise UserError(f"No squad named '{name}' in this tournament. Teams: {names}")
+
+    def can_see_squad(self, uid: int, chat_id: int, chat_is_group: bool, tid: int) -> bool:
+        """Members of a group linked to the tournament; the owner, its hosts and its team owners anywhere."""
+        if chat_is_group:
+            return chat_id in self.group_ids(tid)
+        return (self.is_owner(uid) or self.is_host_of(uid, tid)
+                or any(tm["owner_id"] == uid for tm in self.teams_of(tid)))
+
+    def squad_usage(self, tid: int, team_id: int) -> list[dict]:
+        """Seasons this team has used in finished matches: [{player, dataset, year, n}], by player then year.
+        Matches still running are left out so nothing is revealed early."""
+        rows = self.db.all(
+            "SELECT p.player, p.dataset, p.year, COUNT(*) n FROM picks p JOIN matches m ON m.id=p.match_id "
+            "WHERE m.tournament_id=? AND p.team_id=? AND m.status='done' "
+            "GROUP BY p.player, p.dataset, p.year ORDER BY p.player, p.dataset, p.year", tid, team_id)
+        return [dict(r) for r in rows]
 
     # ---------------- single matches (no squads; anyone can play) ----------------
     def is_single(self, tid: int) -> bool:
