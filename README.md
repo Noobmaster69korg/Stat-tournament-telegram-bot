@@ -121,3 +121,8 @@ Owner commands (hosts can use the team/fixture ones only before a match has star
 - **Built-in formats** (like IPL Classic) can always be removed with `/myformats`: they are only hidden, tournaments already using them keep working. `/restoreformats` brings them back. A **custom** format used by a tournament can't be deleted until that tournament is deleted (the error names the tournament).
 
 Anyone in a group linked to a tournament can use `/squaddetails <tournament id> <squad name>` to see the squad's players, team owner and the years it has used. Years used up to the tournament limit are struck out. Only finished matches count, so picks are never revealed early. The owner, hosts and team owners can also use it in DM.
+
+## Co-owners and permanent formats
+
+- A team can have several owners. `/addteam <id> @owner @coowner Team Name` or later `/addowner <team id> @user` and `/removeowner <team id> @user` (a team always keeps at least one owner). Every owner can edit and submit the squad and make picks. Each owner gets the pick buttons; the first to answer fills a slot and the other is told to use the newest buttons. `/changeowner` hands the team to one person only.
+- The bot owner can turn any temporary format into a permanent one from `/myformats` (the ⭐ button). The maker is told, and it then shows in `/availableformats` for everyone.

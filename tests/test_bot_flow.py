@@ -589,7 +589,7 @@ def test_squaddetails_and_delete_commands_through_handlers():
         q, _ = await h.press(bot.cb_confirm_delete, OWNER, "own", "dx:tm:2")
         assert "removed" in q.edit_message_text.call_args[0][0]
         assert any(c == BOB and "was removed" in t for c, t in h.sent)
-        assert "now belongs to" in await h.cmd(bot.changeowner, HOST, "host", "1", "@bob")
+        assert "now belongs only to" in await h.cmd(bot.changeowner, HOST, "host", "1", "@bob")
         q, _ = await h.press(bot.cb_confirm_delete, OWNER, "own", "dx:t:1")
         assert "deleted" in q.edit_message_text.call_args[0][0]
         try:
@@ -597,4 +597,38 @@ def test_squaddetails_and_delete_commands_through_handlers():
             assert False, "tournament should be gone"
         except Exception as e:
             assert "No tournament" in str(e)
+    asyncio.run(run())
+
+
+def test_coowner_commands_and_make_permanent_button():
+    async def run():
+        h = Harness()
+        for uid, un in ((OWNER, "own"), (HOST, "host"), (ALICE, "alice"), (BOB, "bob")):
+            await h.cmd(bot.start, uid, un)
+        await h.cmd(bot.newtournament, OWNER, "own", "Cup")
+        await h.press(bot.cb_newtournament, OWNER, "own", "nt:0")
+        await h.cmd(bot.addhost, OWNER, "own", "1", "@host")
+        out = await h.cmd(bot.addteam, HOST, "host", "1", "@alice", "@bob", "Team", "Alpha")
+        assert "owners: " in out and "alice" in out and "bob" in out
+        assert [t["name"] for t in h.svc.teams_owned_by(BOB)] == ["Team Alpha"]
+        assert any(c == BOB and "co-owner" in t or c == BOB and "owner of" in t for c, t in h.sent)
+        # both co-owners may use the squad buttons; a stranger may not
+        await h.add_player(BOB, "bob", 1, "kohli", "V Kohli")
+        assert "no longer owns" in await h.cmd(bot.removeowner, HOST, "host", "1", "@bob")
+        assert "at least one owner" in await h.cmd(bot.removeowner, HOST, "host", "1", "@alice")
+        assert "co-owner" in await h.cmd(bot.addowner, HOST, "host", "1", "@bob")
+
+        # make permanent
+        ref = h.svc.save_format(ALICE, {"name": "Alice Cup", "rounds": [{"name": "R", "components": [
+            {"name": "Bat", "dataset": "ipl_batters", "picks_per_team": 1,
+             "criteria": [{"stat": "Runs", "label": "Runs", "better": "high", "decimals": 0}]}]}]})
+        upd, m = h.msg(OWNER, "own")
+        await bot.myformats(upd, h.ctx(OWNER))
+        data = [b.callback_data for row in m.reply_text.call_args[1]["reply_markup"].inline_keyboard for b in row]
+        assert f"fp:{ref}" in data
+        q, _ = await h.press(bot.cb_format_permanent, OWNER, "own", f"fp:{ref}")
+        assert "now permanent" in q.edit_message_text.call_args[0][0]
+        assert any(c == ALICE and "permanent" in t for c, t in h.sent)
+        out = await h.cmd(bot.availableformats, BOB, "bob")
+        assert "Alice Cup" in out
     asyncio.run(run())

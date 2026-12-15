@@ -43,6 +43,8 @@ class Service:
         self.db.run("UPDATE formats SET permanent=1 WHERE owner_id=?", self.owner_id)
         self.db.run("UPDATE formats SET created_at=? WHERE created_at=0", int(time.time()))
         self.purge_temporary_formats()
+        # every team has its owner(s) in team_owners (teams.owner_id stays as the first, "main" owner)
+        self.db.run("INSERT OR IGNORE INTO team_owners(team_id,user_id) SELECT id, owner_id FROM teams")
 
     # ---------------- users & roles ----------------
     def upsert_user(self, uid: int, username: str | None, name: str) -> None:
@@ -247,6 +249,18 @@ class Service:
             self.db.run("INSERT OR IGNORE INTO hidden_formats(ref) VALUES(?)", ref)
         return name
 
+    def make_format_permanent(self, uid: int, ref: str) -> str:
+        """Owner only: keep a user-made format for good and list it in /availableformats."""
+        if not self.is_owner(uid):
+            raise UserError("Only the owner can make a format permanent.")
+        if not ref.startswith("db:"):
+            raise UserError("Built-in formats are already permanent.")
+        r = self.db.one("SELECT * FROM formats WHERE id=?", int(ref[3:]))
+        if not r:
+            raise UserError("That format doesn't exist (anymore).")
+        self.db.run("UPDATE formats SET permanent=1 WHERE id=?", r["id"])
+        return r["name"]
+
     def tournaments_using_format(self, ref: str):
         return self.db.all(
             "SELECT t.id, t.name FROM tournaments t WHERE t.format_file=? AND (t.id NOT IN "
@@ -321,7 +335,9 @@ class Service:
     def add_team(self, tid: int, name: str, owner_id: int) -> int:
         if self.db.one("SELECT 1 FROM teams WHERE tournament_id=? AND name=?", tid, name):
             raise UserError("That tournament already has a team with this name.")
-        return self.db.run("INSERT INTO teams(tournament_id,name,owner_id) VALUES(?,?,?)", tid, name, owner_id)
+        team_id = self.db.run("INSERT INTO teams(tournament_id,name,owner_id) VALUES(?,?,?)", tid, name, owner_id)
+        self.db.run("INSERT OR IGNORE INTO team_owners(team_id,user_id) VALUES(?,?)", team_id, owner_id)
+        return team_id
 
     def team(self, team_id: int):
         t = self.db.one("SELECT * FROM teams WHERE id=?", team_id)
@@ -333,7 +349,42 @@ class Service:
         return self.db.all("SELECT * FROM teams WHERE tournament_id=? ORDER BY id", tid)
 
     def teams_owned_by(self, uid: int):
-        return self.db.all("SELECT * FROM teams WHERE owner_id=? ORDER BY id", uid)
+        return self.db.all("SELECT * FROM teams WHERE id IN (SELECT team_id FROM team_owners WHERE user_id=?) ORDER BY id", uid)
+
+    def owners_of(self, team_id: int) -> list[int]:
+        """All owners of a team, the main one first."""
+        main = self.team(team_id)["owner_id"]
+        rest = [r["user_id"] for r in self.db.all("SELECT user_id FROM team_owners WHERE team_id=? ORDER BY rowid", team_id)]
+        return [main] + [u for u in rest if u != main]
+
+    def is_team_owner(self, team_id: int, uid: int) -> bool:
+        return uid in self.owners_of(team_id)
+
+    def owners_label(self, team_id: int) -> str:
+        return ", ".join(self.user_label(u) for u in self.owners_of(team_id))
+
+    def add_team_owner(self, uid: int, team_id: int, new_owner: int) -> None:
+        tm = self.team(team_id)
+        if not self.is_owner(uid):
+            self.require_host_of(uid, tm["tournament_id"])
+        if self.is_single(tm["tournament_id"]):
+            raise UserError("Friendly-match teams have a single owner.")
+        if self.is_team_owner(team_id, new_owner):
+            raise UserError("That person already owns the team.")
+        self.db.run("INSERT OR IGNORE INTO team_owners(team_id,user_id) VALUES(?,?)", team_id, new_owner)
+
+    def remove_team_owner(self, uid: int, team_id: int, who: int) -> None:
+        tm = self.team(team_id)
+        if not self.is_owner(uid):
+            self.require_host_of(uid, tm["tournament_id"])
+        owners = self.owners_of(team_id)
+        if who not in owners:
+            raise UserError("That person doesn't own the team.")
+        if len(owners) == 1:
+            raise UserError("A team needs at least one owner. Add the new owner first, or use /removeteam.")
+        self.db.run("DELETE FROM team_owners WHERE team_id=? AND user_id=?", team_id, who)
+        if tm["owner_id"] == who:                 # the main owner left: the next one takes over
+            self.db.run("UPDATE teams SET owner_id=? WHERE id=?", [u for u in owners if u != who][0], team_id)
 
     def set_locked(self, team_id: int, locked: bool) -> None:
         self.db.run("UPDATE teams SET locked=? WHERE id=?", int(locked), team_id)
@@ -634,6 +685,7 @@ class Service:
         self._drop_matches([m["id"] for m in self.matches_of(tid)])
         for tm in self.teams_of(tid):
             self.db.run("DELETE FROM squad WHERE team_id=?", tm["id"])
+            self.db.run("DELETE FROM team_owners WHERE team_id=?", tm["id"])
         for table in ("teams", "groups", "tournament_hosts"):
             self.db.run(f"DELETE FROM {table} WHERE tournament_id=?", tid)
         self.db.run("DELETE FROM tournaments WHERE id=?", tid)
@@ -653,6 +705,7 @@ class Service:
                                 f"(its matches are removed too).")
         self._drop_matches([m["id"] for m in ms])
         self.db.run("DELETE FROM squad WHERE team_id=?", team_id)
+        self.db.run("DELETE FROM team_owners WHERE team_id=?", team_id)
         self.db.run("DELETE FROM teams WHERE id=?", team_id)
         return tm["name"], len(ms)
 
@@ -661,12 +714,15 @@ class Service:
         tm = self.team(team_id)
         if not self.is_owner(uid):
             self.require_host_of(uid, tm["tournament_id"])
-        if tm["owner_id"] == new_owner:
-            raise UserError("That person already owns the team.")
+        if self.owners_of(team_id) == [new_owner]:
+            raise UserError("That person already is the only owner of the team.")
         if self.is_single(tm["tournament_id"]):
             raise UserError("Friendly-match teams can't be reassigned.")
+        old = self.owners_of(team_id)
+        self.db.run("DELETE FROM team_owners WHERE team_id=?", team_id)
+        self.db.run("INSERT INTO team_owners(team_id,user_id) VALUES(?,?)", team_id, new_owner)
         self.db.run("UPDATE teams SET owner_id=? WHERE id=?", new_owner, team_id)
-        return tm["owner_id"]
+        return old[0]
 
     def delete_match(self, uid: int, mid: int) -> None:
         m = self.match(mid)
@@ -690,7 +746,7 @@ class Service:
         if chat_is_group:
             return chat_id in self.group_ids(tid)
         return (self.is_owner(uid) or self.is_host_of(uid, tid)
-                or any(tm["owner_id"] == uid for tm in self.teams_of(tid)))
+                or any(self.is_team_owner(tm["id"], uid) for tm in self.teams_of(tid)))
 
     def squad_usage(self, tid: int, team_id: int) -> list[dict]:
         """Seasons this team has used in finished matches: [{player, dataset, year, n}], by player then year.

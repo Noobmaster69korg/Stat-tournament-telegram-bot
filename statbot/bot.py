@@ -39,7 +39,7 @@ HELP_ALL = (
 HELP_HOST = (
     "\n🎙 Hosts (of the tournaments you're assigned to)\n"
     "/tournaments - your tournaments\n"
-    "/addteam <id> @owner Team Name\n"
+    "/addteam <id> @owner [@coowner ...] Team Name\n"
     "/teams <id> - teams, squads, team ids\n"
     "/linkgroup <id> - run inside a group to post results there\n"
     "/unlinkgroup <id> - stop posting results in this group\n"
@@ -58,7 +58,8 @@ HELP_OWNER = (
     "/newtournament <name> - create a tournament\n"
     "/deletetournament <id> - delete a tournament with all its teams, squads and matches\n"
     "/removeteam <team id> - remove a team (and its matches)\n"
-    "/changeowner <team id> @user - give a team to someone else\n"
+    "/changeowner <team id> @user - give a team to someone else (only that person owns it then)\n"
+    "/addowner <team id> @user, /removeowner <team id> @user - teams can have several owners\n"
     "/deletematch <match id> - delete a fixture\n"
     "/restoreformats - bring back built-in formats you removed\n"
     "/broadcast <text> - send an announcement to every group and member (pinned in groups)\n"
@@ -114,6 +115,14 @@ async def dm(ctx, uid: int, text: str, **kw) -> bool:
         return False
 
 
+async def dm_owners(ctx, team_id: int, text: str, **kw) -> bool:
+    """DM every owner of a team; True if at least one got it."""
+    ok = False
+    for uid in S(ctx).owners_of(team_id):
+        ok = await dm(ctx, uid, text, **kw) or ok
+    return ok
+
+
 async def broadcast(ctx, tid: int, messages: list[str]) -> None:
     """Send messages one by one (with a pause, for drama) to every group linked to the tournament."""
     s = S(ctx)
@@ -121,7 +130,7 @@ async def broadcast(ctx, tid: int, messages: list[str]) -> None:
     chats = s.group_ids(tid)
     if not chats:   # no group linked: fall back to the host and the team owners
         t = s.tournament(tid)
-        chats = s.notify_ids(tid) + [tm["owner_id"] for tm in s.teams_of(tid)]
+        chats = s.notify_ids(tid) + [u for tm in s.teams_of(tid) for u in s.owners_of(tm["id"])]
     for i, text in enumerate(messages):
         for cid in dict.fromkeys(chats):
             try:
@@ -270,17 +279,26 @@ async def settings(update, ctx):
 @handler
 async def addteam(update, ctx):
     s, uid = S(ctx), update.effective_user.id
-    usage = "/addteam <tournament id> @owner Team Name"
+    usage = "/addteam <tournament id> @owner [@coowner ...] Team Name"
     tid = arg_int(ctx, 0, usage)
     s.require_host_of(uid, tid)
     if len(ctx.args) < 3:
         raise UserError("Usage: " + usage)
-    owner = s.find_user(ctx.args[1])
-    name = " ".join(ctx.args[2:])
-    team_id = s.add_team(tid, name, owner["id"])
-    await update.message.reply_text(f"✅ Team '{name}' (team id {team_id}) added, owner {s.user_label(owner['id'])}.")
-    await dm(ctx, owner["id"], f"You're the owner of '{name}' in tournament '{s.tournament(tid)['name']}'. "
-                               f"Use /squad to build your squad.")
+    n = 2
+    while n < len(ctx.args) - 1 and ctx.args[n].startswith("@"):          # more owners: more @names before the name
+        n += 1
+    owners = [s.find_user(a)["id"] for a in ctx.args[1:n]]
+    if len(set(owners)) != len(owners):
+        raise UserError("The same person is listed twice.")
+    name = " ".join(ctx.args[n:])
+    team_id = s.add_team(tid, name, owners[0])
+    for o in owners[1:]:
+        s.add_team_owner(uid, team_id, o)
+    await update.message.reply_text(f"✅ Team '{name}' (team id {team_id}) added, "
+                                    f"owner{'s' if len(owners) > 1 else ''}: {s.owners_label(team_id)}.")
+    for o in owners:
+        await dm(ctx, o, f"You're an owner of '{name}' in tournament '{s.tournament(tid)['name']}'. "
+                         f"Use /squad to build your squad.")
 
 
 @handler
@@ -292,7 +310,7 @@ async def teams(update, ctx):
     if not ts:
         raise UserError("No teams yet.")
     await update.message.reply_text("\n".join(
-        f"[{t['id']}] {t['name']} - {s.user_label(t['owner_id'])} - squad {len(s.squad_of(t['id']))} "
+        f"[{t['id']}] {t['name']} - {s.owners_label(t['id'])} - squad {len(s.squad_of(t['id']))} "
         f"{'🔒submitted' if t['locked'] else '✏️editing'}" for t in ts))
 
 
@@ -323,7 +341,7 @@ async def unlock(update, ctx):
     s.require_host_of(uid, team["tournament_id"])
     s.set_locked(team["id"], False)
     await update.message.reply_text(f"🔓 {team['name']} can edit its squad again.")
-    await dm(ctx, team["owner_id"], "The host unlocked your squad. Use /squad to edit, then submit it again.")
+    await dm_owners(ctx, team["id"], "The host unlocked your squad. Use /squad to edit, then submit it again.")
 
 
 # ---------------------------------------------------------------- host: fixtures & matches
@@ -391,7 +409,7 @@ async def startmatch(update, ctx):
     failed = []
     for team in (a, b):
         if not await send_pick_prompt(ctx, mid, team["id"]):
-            failed.append(s.user_label(team["owner_id"]))
+            failed.append(s.owners_label(team["id"]))
     msg = f"▶️ Match {mid} started. Both owners have been sent their pick buttons."
     if failed:
         msg = (f"▶️ Match {mid} started, but I couldn't DM {', '.join(failed)}. "
@@ -445,12 +463,12 @@ async def send_pick_prompt(ctx, mid: int, team_id: int) -> bool:
             await dm(ctx, h, f"⚠️ {team['name']} has no eligible players left for '{need[2].name}' in match {mid} "
                              f"(year limits). You may need to raise a limit with /settings {t['id']}, "
                              f"then /resendpicks {mid}.")
-    return await dm(ctx, team["owner_id"], text, reply_markup=kb)
+    return await dm_owners(ctx, team_id, text, reply_markup=kb)
 
 
 def _check_pick_owner(s: Service, uid: int, team_id: int):
     team = s.team(team_id)
-    if team["owner_id"] != uid:
+    if not s.is_team_owner(team_id, uid):
         raise UserError("These buttons belong to another team owner.")
     return team
 
@@ -493,6 +511,7 @@ async def cb_pick_player(update, ctx):
     if not any(why is None for _, why in opts):
         raise UserError(f"No season of {entry['player']} can be used right now (year limits).")
     ctx.user_data["yn_player"] = entry["player"]
+    ctx.user_data["pick_at"] = (mid, team_id, need[0], need[1])          # which pick this person is answering
     rows = _year_rows(opts, lambda y: f"py:{mid}:{team_id}:{sid}:{y}", lambda y: f"yn:{mid}:{team_id}:{y}")
     rows.append([Btn("⬅️ Back", callback_data=f"pb:{mid}:{team_id}")])
     await q.edit_message_text(f"{entry['player']} - which season?\n\n{s.year_stats_text(mid, team_id, entry['player'], opts)}\n\n"
@@ -546,6 +565,10 @@ async def cb_pick_year(update, ctx):
     mid, team_id, sid, year = int(mid), int(team_id), int(sid), int(year)
     _check_pick_owner(s, q.from_user.id, team_id)
     entry = s.db.one("SELECT * FROM squad WHERE id=?", sid)
+    need = s.next_need(mid, team_id)
+    at = ctx.user_data.get("pick_at")
+    if not need or (at and at != (mid, team_id, need[0], need[1])):
+        raise UserError("A co-owner already made that pick. Use the newest buttons I sent you.")
     s.record_pick(mid, team_id, sid, year)
     await _after_pick(ctx, q, mid, team_id, f"✅ Locked in: {entry['player']} {year}")
 
@@ -594,7 +617,7 @@ async def squad(update, ctx):
 
 def _own_team(s: Service, uid: int, team_id: int):
     team = s.team(team_id)
-    if team["owner_id"] != uid:
+    if not s.is_team_owner(team_id, uid):
         raise UserError("That's not your team.")
     return team
 
@@ -860,8 +883,26 @@ async def myformats(update, ctx):
     fs = s.my_formats(update.effective_user.id)
     if not fs:
         raise UserError("You haven't built any formats yet. Hosts can use /newformat; anyone can build one during /match.")
-    await update.message.reply_text("Your saved formats (tap one to delete it):", reply_markup=Kb(
-        [[Btn(f"🗑 {label}", callback_data=f"fd:{ref}")] for ref, label in fs]))
+    rows = []
+    for ref, label in fs:
+        rows.append([Btn(f"🗑 {label}", callback_data=f"fd:{ref}")])
+        if s.is_owner(update.effective_user.id) and ref.startswith("db:") and "(temporary" in label:
+            rows.append([Btn("⭐ Make this one permanent", callback_data=f"fp:{ref}")])
+    owner = s.is_owner(update.effective_user.id)
+    await update.message.reply_text(
+        "Your saved formats (tap 🗑 to delete one, or ⭐ to make a temporary one permanent):" if owner
+        else "Your saved formats (tap one to delete it):", reply_markup=Kb(rows))
+
+
+@handler
+async def cb_format_permanent(update, ctx):
+    q, s = update.callback_query, S(ctx)
+    ref = q.data.split(":", 1)[1]
+    r = s.db.one("SELECT owner_id FROM formats WHERE id=?", int(ref[3:])) if ref.startswith("db:") else None
+    name = s.make_format_permanent(q.from_user.id, ref)
+    await q.edit_message_text(f"⭐ '{name}' is now permanent and shows in /availableformats.")
+    if r and r["owner_id"] != q.from_user.id:
+        await dm(ctx, r["owner_id"], f"⭐ The owner made your format '{name}' permanent. Everyone can now see it.")
 
 
 @handler
@@ -1148,7 +1189,7 @@ def squad_details_text(s: Service, t, tm) -> str:
     lim = t["max_year_tourn"]
     squad = s.squad_of(tm["id"])
     lines = [f"📋 {tm['name']} - {t['name']} (#{tid})",
-             f"👤 Team owner: {s.user_label(tm['owner_id'])}", "",
+             f"👤 Team owner{'s' if len(s.owners_of(tm['id'])) > 1 else ''}: {s.owners_label(tm['id'])}", "",
              f"🧢 Players ({len(squad)})" + ("" if tm["locked"] else " - still being built")]
     lines += [f"• {r['player']} ({s.player_roles(tid, r['player']) or '-'})" for r in squad] or ["(no players yet)"]
     lines += ["", "📅 Years used so far (finished matches only)"]
@@ -1223,7 +1264,7 @@ async def removeteam(update, ctx):
         s.require_host_of(uid, tm["tournament_id"])
     n = len(s._team_matches(tm["id"]))
     await update.message.reply_text(
-        f"Remove team '{tm['name']}' (owner {s.user_label(tm['owner_id'])}) from "
+        f"Remove team '{tm['name']}' (owner: {s.owners_label(tm['id'])}) from "
         f"'{s.tournament(tm['tournament_id'])['name']}'?\nIts squad of {len(s.squad_of(tm['id']))} player(s)"
         + (f" and its {n} match(es) with results" if n else "") + " will be deleted.",
         reply_markup=_confirm_kb(f"tm:{tm['id']}"))
@@ -1246,11 +1287,36 @@ async def changeowner(update, ctx):
     s, uid = S(ctx), update.effective_user.id
     tm = s.team(arg_int(ctx, 0, "/changeowner <team id> @newowner"))
     new = await _target_user(update, ctx, 1)
-    old = s.set_team_owner(uid, tm["id"], new)
-    await update.message.reply_text(f"✅ '{tm['name']}' now belongs to {s.user_label(new)} (was {s.user_label(old)}). "
+    before = s.owners_of(tm["id"])
+    s.set_team_owner(uid, tm["id"], new)
+    await update.message.reply_text(f"✅ '{tm['name']}' now belongs only to {s.user_label(new)}. "
                                     f"The squad stays as it is.")
     await dm(ctx, new, f"You are now the owner of '{tm['name']}'. Use /squad to see or edit its squad.")
-    await dm(ctx, old, f"You are no longer the owner of '{tm['name']}'.")
+    for o in before:
+        if o != new:
+            await dm(ctx, o, f"You are no longer an owner of '{tm['name']}'.")
+
+
+@handler
+async def addowner(update, ctx):
+    s, uid = S(ctx), update.effective_user.id
+    tm = s.team(arg_int(ctx, 0, "/addowner <team id> @user"))
+    new = await _target_user(update, ctx, 1)
+    s.add_team_owner(uid, tm["id"], new)
+    await update.message.reply_text(f"✅ {s.user_label(new)} is now a co-owner of '{tm['name']}'. "
+                                    f"Owners: {s.owners_label(tm['id'])}.")
+    await dm(ctx, new, f"You are now a co-owner of '{tm['name']}'. Use /squad to see or edit its squad.")
+
+
+@handler
+async def removeowner(update, ctx):
+    s, uid = S(ctx), update.effective_user.id
+    tm = s.team(arg_int(ctx, 0, "/removeowner <team id> @user"))
+    who = await _target_user(update, ctx, 1)
+    s.remove_team_owner(uid, tm["id"], who)
+    await update.message.reply_text(f"✅ {s.user_label(who)} no longer owns '{tm['name']}'. "
+                                    f"Owners: {s.owners_label(tm['id'])}.")
+    await dm(ctx, who, f"You are no longer an owner of '{tm['name']}'.")
 
 
 @handler
@@ -1272,10 +1338,11 @@ async def cb_confirm_delete(update, ctx):
         await q.edit_message_text(f"🗑 Tournament '{name}' deleted.")
     elif kind == "tm":
         tm = s.team(rid)
-        owner = tm["owner_id"]
+        owners = s.owners_of(rid)
         name, n = s.remove_team(uid, rid)
         await q.edit_message_text(f"🗑 Team '{name}' removed" + (f" with {n} match(es)." if n else "."))
-        await dm(ctx, owner, f"Your team '{name}' was removed from the tournament.")
+        for o in owners:
+            await dm(ctx, o, f"Your team '{name}' was removed from the tournament.")
     elif kind == "m":
         s.delete_match(uid, rid)
         await q.edit_message_text(f"🗑 Match {rid} deleted.")
@@ -1482,14 +1549,14 @@ def build_app(token: str, svc: Service) -> Application:
         "newformat": newformat, "myformats": myformats, "match": match_cmd, "cancel": cancel,
         "availableformats": availableformats, "broadcast": announce_cmd, "squaddetails": squaddetails,
         "deletetournament": deletetournament, "removeteam": removeteam, "deletematch": deletematch,
-        "changeowner": changeowner, "restoreformats": restoreformats,
+        "changeowner": changeowner, "addowner": addowner, "removeowner": removeowner, "restoreformats": restoreformats,
     }
     for name, fn in cmds.items():
         app.add_handler(CommandHandler(name, fn))
     for pattern, fn in (("^nt:", cb_newtournament), ("^fa:", cb_fixture_a), ("^fb:", cb_fixture_b),
                         ("^pk:", cb_pick_player), ("^py:", cb_pick_year), ("^pb:", cb_pick_back),
                         ("^sq:", cb_squad), ("^fw:", cb_fw), ("^sm:", cb_sm), ("^sj:", cb_accept),
-                        ("^fd:", cb_format_delete), ("^sc:", cb_cancel_challenge), ("^sp:", cb_free_player), ("^sy:", cb_free_year),
+                        ("^fd:", cb_format_delete), ("^fp:", cb_format_permanent), ("^sc:", cb_cancel_challenge), ("^sp:", cb_free_player), ("^sy:", cb_free_year),
                         ("^sb$", cb_free_back), ("^yn:", cb_year_blocked), ("^bc:", cb_broadcast), ("^dx:", cb_confirm_delete)):
         app.add_handler(CallbackQueryHandler(fn, pattern=pattern))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, on_text))

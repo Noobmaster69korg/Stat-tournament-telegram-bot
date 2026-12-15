@@ -646,3 +646,52 @@ def test_squad_usage_counts_only_finished_matches_and_squad_access(svc):
     assert svc.can_see_squad(U2, -77, True, tid) and not svc.can_see_squad(U2, -78, True, tid)
     assert svc.can_see_squad(U1, U1, False, tid) and svc.can_see_squad(HOST, HOST, False, tid)
     assert not svc.can_see_squad(99, 99, False, tid)
+
+
+# ---------------------------------------------------------------- v16: co-owners, make permanent
+def test_team_can_have_several_owners(svc):
+    tid = new_tournament(svc)
+    team = svc.add_team(tid, "Alpha", U1)
+    svc.add_team_owner(HOST, team, U2)
+    assert svc.owners_of(team) == [U1, U2] and svc.is_team_owner(team, U2)
+    assert [t["id"] for t in svc.teams_owned_by(U2)] == [team]
+    with pytest.raises(UserError):
+        svc.add_team_owner(HOST, team, U2)                                  # already an owner
+    with pytest.raises(UserError):
+        svc.add_team_owner(HOST2, team, HOST2)                              # not a host of this tournament
+    svc.remove_team_owner(OWNER, team, U1)                                  # main owner leaves: U2 takes over
+    assert svc.owners_of(team) == [U2] and svc.team(team)["owner_id"] == U2
+    with pytest.raises(UserError, match="at least one owner"):
+        svc.remove_team_owner(OWNER, team, U2)
+    svc.add_team_owner(OWNER, team, U1)
+    svc.set_team_owner(OWNER, team, HOST)                                   # transfer: only one owner afterwards
+    assert svc.owners_of(team) == [HOST] and svc.teams_owned_by(U1) == []
+
+
+def test_old_database_teams_get_their_owner_in_team_owners(svc):
+    tid = new_tournament(svc)
+    team = svc.add_team(tid, "Alpha", U1)
+    svc.db.run("DELETE FROM team_owners")                                   # like a database from before v16
+    Service(svc.db, svc.stats, OWNER)
+    assert svc.owners_of(team) == [U1] and svc.is_team_owner(team, U1)
+
+
+def test_both_owners_can_pick_and_either_one_fills_the_slot(svc):
+    tid, ta, tb, mid = setup_match(svc, A_SQUAD, B_SQUAD)
+    svc.add_team_owner(OWNER, ta, U2)
+    svc.start_match(mid)
+    pick_all(svc, mid, ta)
+    assert svc.next_need(mid, ta) is None
+
+
+def test_owner_makes_a_temporary_format_permanent(svc):
+    ref = svc.save_format(U1, _spec(name="Alice Cup"))
+    assert "Alice Cup" not in [n for n, _ in svc.available_formats()]
+    with pytest.raises(UserError):
+        svc.make_format_permanent(U1, ref)                                  # only the owner may
+    with pytest.raises(UserError):
+        svc.make_format_permanent(OWNER, "ipl_classic.json")
+    assert svc.make_format_permanent(OWNER, ref) == "Alice Cup"
+    assert "Alice Cup" in [n for n, _ in svc.available_formats()]
+    svc.db.run("UPDATE formats SET created_at=1 WHERE id=?", int(ref[3:]))
+    assert svc.purge_temporary_formats() == 0                               # never purged now
