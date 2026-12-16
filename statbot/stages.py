@@ -278,6 +278,24 @@ class StageMixin:
         last = self.stage_count(t) - 1
         return max(0, min(t["tstage"], last))
 
+    def table_data(self, tid: int, stage: int | None = None) -> dict:
+        """Everything needed to draw a stage's tables: title, subtitle, [(heading, rows, qualify)], champion."""
+        t = self.tournament(tid)
+        spec = self.tspec(t)
+        idx = self.current_stage(t) if stage is None else stage
+        if not 0 <= idx < self.stage_count(t):
+            raise UserError(f"This tournament has stages 1 to {self.stage_count(t)}.")
+        st = spec["stages"][idx] if spec else None
+        last = bool(spec) and idx == len(spec["stages"]) - 1
+        qualify = None if (not st or last or st["type"] in PLAYOFF_SIZE) else int(st.get("qualify") or 0) or None
+        title = t["name"] + (f" - Stage {idx + 1}: {self.stage_title(t, idx)}" if spec else " - standings")
+        pri = " > ".join({"pts": "Points", "deficit": "Deficit", "nrr": "NRR"}[k] for k in self._priority(t))
+        groups = sorted({r["grp"] for r in self._stage_team_rows(tid, idx)} - {0})
+        out = [((f"Group {chr(64 + g)}" if g else ""), self.stage_table(tid, idx, g), qualify) for g in groups or [0]]
+        champ = self.team(t["champion"])["name"] if t["champion"] else None
+        return dict(title=title, subtitle=f"Ranked by {pri}" + (" · green = qualifying places" if qualify else ""),
+                    groups=out, champion=champ)
+
     def format_table(self, tid: int, stage: int | None = None) -> str:
         t = self.tournament(tid)
         spec = self.tspec(t)

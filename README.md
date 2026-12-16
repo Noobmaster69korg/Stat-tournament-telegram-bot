@@ -161,3 +161,9 @@ permanent from `/mytournamentformats`; others' are kept 7 days unless a tourname
 ## Help
 
 `/help` shows four buttons (Everyone, Owners, Hosts, Owner); each shows only its own commands.
+
+## Table pictures
+
+`/table <id> [stage]` now sends the points table as a picture (green rows are the qualifying places, red = disqualified).
+`/table <id> text` gives the plain-text version. This needs `Pillow`, which is in `requirements.txt`
+(Render installs it automatically on deploy; locally run `pip install -r requirements.txt` once).

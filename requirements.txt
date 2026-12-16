@@ -3,3 +3,4 @@ python-dotenv
 rapidfuzz
 pandas
 pytest
+Pillow>=10.1

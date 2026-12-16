@@ -52,7 +52,7 @@ class Harness:
         return NS(application=self.app, bot=self.bot, args=list(args), user_data=ud)
 
     def msg(self, uid, un, text="", chat_type="private", chat_id=None):
-        m = NS(text=text, reply_to_message=None, reply_text=AsyncMock())
+        m = NS(text=text, reply_to_message=None, reply_text=AsyncMock(), reply_photo=AsyncMock())
         chat = NS(type=chat_type, id=chat_id or uid, title="Test Group")
         return NS(effective_user=user(uid, un), effective_chat=chat, effective_message=m, message=m,
                   callback_query=None), m
@@ -145,7 +145,7 @@ def test_whole_tournament_through_handlers():
         assert svc.match(1)["status"] == "done"
         group_text = "\n".join(t for c, t in h.sent if c == GROUP)
         assert "Players sent by Alpha" in group_text and "BATTING ROUND" in group_text
-        assert "Alpha" in await h.cmd(bot.table, ALICE, "alice", "1")
+        assert "Alpha" in await h.cmd(bot.table, ALICE, "alice", "1", "text")
         q, m = await h.press(bot.cb_pick_player, BOB, "bob", "pk:1:1:1")
         assert "another team owner" in m.reply_text.call_args[0][0]
     asyncio.run(run())
@@ -705,10 +705,10 @@ def test_tournament_structure_commands_through_handlers():
         assert any(c == GROUP and "Stage 1" in t and "begins" in t for c, t in h.sent)
         assert len(h.svc.matches_of(1)) == 10
         assert "[Single Round Robin]" in await h.cmd(bot.matches, ALICE, "alice", "1")
-        out = await h.cmd(bot.table, ALICE, "alice", "1")
+        out = await h.cmd(bot.table, ALICE, "alice", "1", "text")
         assert "Def" in out and "NRR" in out and "Single Round Robin" in out
-        assert "Stage 1" in await h.cmd(bot.table, ALICE, "alice", "1", "1")
-        assert "stages 1 to 2" in await h.cmd(bot.table, ALICE, "alice", "1", "5")
+        assert "Stage 1" in await h.cmd(bot.table, ALICE, "alice", "1", "1", "text")
+        assert "stages 1 to 2" in await h.cmd(bot.table, ALICE, "alice", "1", "5", "text")
 
         # host tools
         assert "will go through" in await h.cmd(bot.promote, HOST, "host", "1", "5")
@@ -771,4 +771,24 @@ def test_tournament_format_builder_started_in_a_group_continues_in_dm():
         assert "private message" in q.edit_message_text.call_args[0][0]
         assert h.sent[-1][0] == HOST and "what kind of stage" in h.sent[-1][1] and len(h.sent) == sent_before + 1
         assert h.user_data[HOST]["tb"]["tid"] == 1
+    asyncio.run(run())
+
+
+def test_table_command_sends_a_png_picture():
+    async def run():
+        h = Harness()
+        for uid, un in ((OWNER, "own"), (HOST, "host"), (ALICE, "alice")):
+            await h.cmd(bot.start, uid, un)
+        await h.cmd(bot.newtournament, OWNER, "own", "Cup")
+        await h.press(bot.cb_newtournament, OWNER, "own", "nt:0")
+        await h.cmd(bot.addhost, OWNER, "own", "1", "@host")
+        for n in range(3):
+            await h.cmd(bot.addteam, HOST, "host", "1", "@alice", f"Team{n}")
+        upd, m = h.msg(ALICE, "alice")
+        await bot.table(upd, h.ctx(ALICE, ["1"]))
+        kw = m.reply_photo.call_args[1]
+        assert kw["photo"].read(8) == b"\x89PNG\r\n\x1a\n" and "Cup" in kw["caption"]
+        assert not m.reply_text.called
+        await bot.table(upd, h.ctx(ALICE, ["1", "text"]))
+        assert "Team0" in m.reply_text.call_args[0][0]
     asyncio.run(run())

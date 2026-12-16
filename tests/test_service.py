@@ -1046,3 +1046,28 @@ def test_real_match_in_a_structured_tournament_records_rounds_for_the_table(svc)
     assert svc.progress_tournament(tid) == []                                 # the other matches are still to play
     _play_out(svc, tid)
     assert svc.tournament(tid)["champion"] and svc.tournament(tid)["tstage"] == 1
+
+
+def test_each_category_can_have_its_own_limit_in_a_four_category_tournament(svc):
+    cats = ("test_batting", "test_bowling", "test_allrounder", "test_wk")
+    comps = [_comp(name=c, dataset=c, criteria=[{"stat": svc.stats.registry[c]["stats"][0]["stat"]
+                                                 if isinstance(svc.stats.registry[c]["stats"], list)
+                                                 else list(svc.stats.registry[c]["stats"])[0],
+                                                 "label": "x", "better": "high", "decimals": 0}]) for c in cats]
+    ref = svc.save_format(OWNER, _spec(name="Test BBAW", rounds=[{"name": "R1", "components": comps}]))
+    tid = svc.create_tournament("BBAW", OWNER, ref)
+    svc.add_tournament_host(tid, HOST)
+    svc.set_setting(tid, "maxyear_match", "0")
+    ta, tb = svc.add_team(tid, "Alpha", U1), svc.add_team(tid, "Beta", U2)
+    mid = svc.create_match(tid, ta, tb)
+    assert svc.format_datasets(tid) == sorted(cats)                         # the wizard lists all four
+    for cat, n in zip(cats, (1, 1, 2, 2)):                                  # batters/bowlers 1, all-rounders/keepers 2
+        svc.add_limit(HOST, tid, [], cat, n)
+    for i, cat in enumerate(cats):
+        _pick_row(svc, mid, ta, i, 0, cat, "V Kohli", 2016)
+    blocked = {c: svc.year_allowed(mid, ta, 2016, c, "V Kohli") is not None for c in cats}
+    assert blocked == {"test_batting": True, "test_bowling": True, "test_allrounder": False, "test_wk": False}
+    _pick_row(svc, mid, ta, 2, 1, "test_allrounder", "V Kohli", 2016)
+    _pick_row(svc, mid, ta, 3, 1, "test_wk", "V Kohli", 2016)
+    assert svc.year_allowed(mid, ta, 2016, "test_allrounder", "V Kohli") is not None   # now at 2
+    assert svc.year_allowed(mid, ta, 2016, "test_wk", "V Kohli") is not None

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import io
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, 
 from .db import DB
 from .service import Service, UserError
 from .stages import chunk
+from .tableimg import render_tables
 from .stats import StatDB
 
 log = logging.getLogger("statbot")
@@ -78,6 +80,13 @@ HELP_OWNER = (
     "/broadcast <text> - send an announcement to every group and member (pinned in groups)\n"
     "You can do everything a host can, in every tournament."
 )
+def _spaced(text: str) -> str:
+    """One blank line between commands so the help is easier to read."""
+    return "\n\n".join(ln for ln in text.split("\n") if ln.strip())
+
+
+HELP_EVERYONE, HELP_TEAMOWNER, HELP_HOST, HELP_OWNER = (_spaced(x) for x in (
+    HELP_EVERYONE, HELP_TEAMOWNER, HELP_HOST, HELP_OWNER))
 HELP_SECTIONS = {"ev": HELP_EVERYONE, "to": HELP_TEAMOWNER, "ho": HELP_HOST, "ow": HELP_OWNER}
 GROUP_TYPES = (ChatType.GROUP, ChatType.SUPERGROUP)
 
@@ -430,13 +439,30 @@ async def matches(update, ctx):
 
 @handler
 async def table(update, ctx):
-    tid = arg_int(ctx, 0, "/table <tournament id> [stage number]")
-    stage = None
-    if len(ctx.args) > 1:
-        if not ctx.args[1].isdigit():
-            raise UserError("Usage: /table <tournament id> [stage number]")
-        stage = int(ctx.args[1]) - 1
-    await update.message.reply_text(S(ctx).format_table(tid, stage))
+    usage = "/table <tournament id> [stage number] [text]"
+    tid = arg_int(ctx, 0, usage)
+    stage, as_text = None, False
+    for a in ctx.args[1:]:
+        if a.isdigit():
+            stage = int(a) - 1
+        elif a.lower() == "text":
+            as_text = True
+        else:
+            raise UserError("Usage: " + usage)
+    s, msg = S(ctx), update.effective_message
+    if not as_text:
+        try:
+            d = s.table_data(tid, stage)
+            png = render_tables(d["title"], d["subtitle"], d["groups"], d["champion"])
+        except UserError:
+            raise
+        except Exception:                                  # never leave people without a table
+            log.exception("table image failed")
+            png = None
+        if png:
+            await msg.reply_photo(photo=io.BytesIO(png), caption=f"📊 {d['title']}")
+            return
+    await msg.reply_text(s.format_table(tid, stage))
 
 
 @handler
