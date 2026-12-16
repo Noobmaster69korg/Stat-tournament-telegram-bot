@@ -754,3 +754,21 @@ def test_limits_wizard_shapeshift_and_stats_commands():
         # stats
         assert "No player-year" in await h.cmd(bot.tournamentstats, ALICE, "alice", "1")
     asyncio.run(run())
+
+
+def test_tournament_format_builder_started_in_a_group_continues_in_dm():
+    async def run():
+        h = Harness()
+        for uid, un in ((OWNER, "own"), (HOST, "host")):
+            await h.cmd(bot.start, uid, un)
+        await h.cmd(bot.newtournament, OWNER, "own", "Cup")
+        await h.press(bot.cb_newtournament, OWNER, "own", "nt:0")
+        await h.cmd(bot.addhost, OWNER, "own", "1", "@host")
+        upd, q, m = h.click(HOST, "host", "tf:build:1")
+        upd.effective_chat = NS(type="supergroup", id=GROUP)
+        sent_before = len(h.sent)
+        await bot.cb_tf(upd, h.ctx(HOST))
+        assert "private message" in q.edit_message_text.call_args[0][0]
+        assert h.sent[-1][0] == HOST and "what kind of stage" in h.sent[-1][1] and len(h.sent) == sent_before + 1
+        assert h.user_data[HOST]["tb"]["tid"] == 1
+    asyncio.run(run())

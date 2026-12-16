@@ -1445,7 +1445,7 @@ def _tb_stage_text(s: Service, stages: list[dict]) -> str:
     return s.describe_tformat({"name": "x", "stages": stages})
 
 
-async def _tb_type_screen(update, ctx):
+async def _tb_type_screen(update, ctx, dm_target: int | None = None):
     st = _tb_state(ctx)
     st["cur"] = {}
     rows = [[Btn("Single round robin", callback_data="tb:type:rr1"), Btn("Double round robin", callback_data="tb:type:rr2")],
@@ -1456,8 +1456,14 @@ async def _tb_type_screen(update, ctx):
     if st["stages"]:
         rows.append([Btn("↩️ Undo last stage", callback_data="tb:undo")])
     rows.append([Btn("✖ Cancel", callback_data="tb:cancel")])
-    await _say(update, f"🛠 Building a tournament structure\n\n{_tb_stage_text(S(ctx), st['stages'])}\n\n"
-                       f"Stage {len(st['stages']) + 1}: what kind of stage is it?", Kb(rows))
+    text = (f"🛠 Building a tournament structure\n\n{_tb_stage_text(S(ctx), st['stages'])}\n\n"
+            f"Stage {len(st['stages']) + 1}: what kind of stage is it?")
+    if dm_target:                                       # started in a group: continue privately
+        if not await dm(ctx, dm_target, text, reply_markup=Kb(rows)):
+            raise UserError("Open a chat with me and press /start first, then try again. "
+                            "(The builder asks you to type a name, which only works in a private chat.)")
+        return
+    await _say(update, text, Kb(rows))
 
 
 async def _tb_finish_stage(update, ctx, stage: dict, last: bool):
@@ -1545,6 +1551,10 @@ async def cb_tf(update, ctx):
     s.require_host_of(uid, tid)
     if action == "build":
         ctx.user_data["tb"] = {"tid": tid, "stages": [], "cur": {}}
+        if update.effective_chat.type != ChatType.PRIVATE:        # typing the name only works in a private chat
+            await _tb_type_screen(update, ctx, dm_target=uid)
+            await q.edit_message_text("📩 I've sent you the builder in a private message. Continue there.")
+            return
         await _tb_type_screen(update, ctx)
         return
     i = int(parts[3])
