@@ -18,6 +18,22 @@ CREATE TABLE IF NOT EXISTS groups(
 CREATE TABLE IF NOT EXISTS teams(
   id INTEGER PRIMARY KEY AUTOINCREMENT, tournament_id INTEGER NOT NULL, name TEXT NOT NULL,
   owner_id INTEGER NOT NULL, locked INTEGER NOT NULL DEFAULT 0, UNIQUE(tournament_id, name));
+CREATE TABLE IF NOT EXISTS stage_teams(
+  tournament_id INTEGER NOT NULL, stage INTEGER NOT NULL, team_id INTEGER NOT NULL,
+  grp INTEGER NOT NULL DEFAULT 0, seed INTEGER NOT NULL DEFAULT 0, forced INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(tournament_id, stage, team_id));
+CREATE TABLE IF NOT EXISTS tformats(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL,
+  permanent INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS limits(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, tournament_id INTEGER NOT NULL, stages TEXT NOT NULL DEFAULT '',
+  dataset TEXT NOT NULL DEFAULT '', n INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS shapeshifts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, tournament_id INTEGER NOT NULL, team_id INTEGER NOT NULL,
+  player TEXT NOT NULL, year INTEGER NOT NULL, requester_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending');
+CREATE TABLE IF NOT EXISTS round_results(
+  match_id INTEGER NOT NULL, round_idx INTEGER NOT NULL, a_pts INTEGER NOT NULL, b_pts INTEGER NOT NULL,
+  PRIMARY KEY(match_id, round_idx));
 CREATE TABLE IF NOT EXISTS team_owners(
   team_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY(team_id, user_id));
 CREATE TABLE IF NOT EXISTS squad(
@@ -59,7 +75,18 @@ class DB:
             self.c.execute("ALTER TABLE matches ADD COLUMN cur_round INTEGER NOT NULL DEFAULT 0")
         for table, col, ddl in (("users", "dm_ok", "INTEGER"),
                                 ("formats", "permanent", "INTEGER NOT NULL DEFAULT 0"),
-                                ("formats", "created_at", "INTEGER NOT NULL DEFAULT 0")):
+                                ("formats", "created_at", "INTEGER NOT NULL DEFAULT 0"),
+                                ("tournaments", "tformat", "TEXT NOT NULL DEFAULT ''"),
+                                ("tournaments", "tstage", "INTEGER NOT NULL DEFAULT -1"),
+                                ("tournaments", "priority", "TEXT NOT NULL DEFAULT 'pts,deficit,nrr'"),
+                                ("tournaments", "categories", "TEXT NOT NULL DEFAULT 'free'"),
+                                ("tournaments", "champion", "INTEGER"),
+                                ("teams", "dq", "INTEGER NOT NULL DEFAULT 0"),
+                                ("matches", "stage", "INTEGER NOT NULL DEFAULT 0"),
+                                ("matches", "label", "TEXT NOT NULL DEFAULT ''"),
+                                ("matches", "grp", "INTEGER NOT NULL DEFAULT 0"),
+                                ("matches", "n_rounds", "INTEGER NOT NULL DEFAULT 0"),
+                                ("matches", "dec_round", "INTEGER NOT NULL DEFAULT 0")):
             if col not in [r["name"] for r in self.c.execute(f"PRAGMA table_info({table})")]:
                 self.c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
         # older versions had one host per tournament in tournaments.host_id: keep them as hosts

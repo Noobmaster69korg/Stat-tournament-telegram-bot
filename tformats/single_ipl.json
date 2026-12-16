@@ -1,0 +1,12 @@
+{
+  "name": "Single Round Robin + IPL Playoffs",
+  "stages": [
+    {
+      "type": "rr1",
+      "qualify": 4
+    },
+    {
+      "type": "ipl"
+    }
+  ]
+}

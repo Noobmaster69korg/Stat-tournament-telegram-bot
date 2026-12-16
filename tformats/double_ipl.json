@@ -1,0 +1,12 @@
+{
+  "name": "Double Round Robin + IPL Playoffs",
+  "stages": [
+    {
+      "type": "rr2",
+      "qualify": 4
+    },
+    {
+      "type": "ipl"
+    }
+  ]
+}

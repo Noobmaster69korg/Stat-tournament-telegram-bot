@@ -1,0 +1,12 @@
+{
+  "name": "Double Round Robin + Super 3 KO",
+  "stages": [
+    {
+      "type": "rr2",
+      "qualify": 3
+    },
+    {
+      "type": "super3"
+    }
+  ]
+}

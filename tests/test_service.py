@@ -695,3 +695,354 @@ def test_owner_makes_a_temporary_format_permanent(svc):
     assert "Alice Cup" in [n for n, _ in svc.available_formats()]
     svc.db.run("UPDATE formats SET created_at=1 WHERE id=?", int(ref[3:]))
     assert svc.purge_temporary_formats() == 0                               # never purged now
+
+
+# ---------------------------------------------------------------- v17: tournament structure
+def _tour(svc, ref, n, **settings):
+    svc.rng.seed(7)
+    tid = svc.create_tournament("Cup", OWNER, "ipl_classic.json")
+    svc.add_tournament_host(tid, HOST)
+    for k, v in settings.items():
+        svc.set_setting(tid, k, str(v))
+    svc.set_tformat(HOST, tid, ref)
+    teams = [svc.add_team(tid, f"T{i}", U1) for i in range(1, n + 1)]
+    return tid, teams
+
+
+def _finish(svc, mid, winner="a", n_rounds=1, dec=1, a=1, b=0):
+    m = svc.match(mid)
+    w = {"a": m["team_a"], "b": m["team_b"], None: None}[winner]
+    svc.db.run("UPDATE matches SET status='done', winner_id=?, a_pts=?, b_pts=?, n_rounds=?, dec_round=?, result='x' "
+               "WHERE id=?", w, a, b, n_rounds, dec, mid)
+
+
+def _play_out(svc, tid, winner=lambda m: "a", limit=500):
+    """Finish every scheduled match (as the callback says) until the tournament has nothing left to play."""
+    for _ in range(limit):
+        ms = svc.db.all("SELECT * FROM matches WHERE tournament_id=? AND status='scheduled' ORDER BY id", tid)
+        if not ms:
+            return
+        _finish(svc, ms[0]["id"], winner(ms[0]))
+        svc.progress_tournament(tid)
+    raise AssertionError("tournament never ended")
+
+
+def test_builtin_tournament_formats_are_valid_and_described(svc):
+    refs = svc.public_tformats()
+    assert len(refs) == 9
+    for ref, spec in refs:
+        svc.validate_tformat(spec)
+        assert svc.describe_tformat(spec)
+    names = [s["name"] for _, s in refs]
+    assert "Single Round Robin + IPL Playoffs" in names and "QKT format (Super 3 KO)" in names
+
+
+def test_tournament_format_validation(svc):
+    bad = [
+        {"name": "x", "stages": []},
+        {"name": "", "stages": [{"type": "rr1", "qualify": 4}, {"type": "ipl"}]},
+        {"name": "x", "stages": [{"type": "rr1", "qualify": 3}, {"type": "ipl"}]},            # IPL needs 4
+        {"name": "x", "stages": [{"type": "rr1", "qualify": 4}, {"type": "super3"}]},         # Super 3 needs 3
+        {"name": "x", "stages": [{"type": "ipl"}, {"type": "rr1"}]},                          # playoffs only last
+        {"name": "x", "stages": [{"type": "rr1"}, {"type": "rr1"}]},                          # nobody qualifies
+        {"name": "x", "stages": [{"type": "groups", "groups": 2, "inner": "rr1", "qualify": 2}]},
+    ]
+    for spec in bad:
+        with pytest.raises(UserError):
+            svc.validate_tformat(spec)
+    svc.validate_tformat({"name": "ok", "stages": [{"type": "groups", "groups": 2, "inner": "rr2", "qualify": 2},
+                                                   {"type": "classic"}]})
+
+
+def test_single_round_robin_then_ipl_playoffs(svc):
+    tid, teams = _tour(svc, "single_ipl.json", 5)
+    msgs = svc.start_tournament(HOST, tid)
+    assert "Stage 1" in msgs[0]
+    ms = svc.matches_of(tid)
+    assert len(ms) == 10 and all(m["stage"] == 0 for m in ms)
+    pairs = {frozenset((m["team_a"], m["team_b"])) for m in ms}
+    assert len(pairs) == 10                                                 # every pair exactly once
+    with pytest.raises(UserError):
+        svc.start_tournament(HOST, tid)                                      # only once
+    _play_out(svc, tid, winner=lambda m: "a")
+    t = svc.tournament(tid)
+    assert t["champion"] and t["tstage"] == 2                                # finished
+    labels = [m["label"] for m in svc.matches_of(tid) if m["stage"] == 1]
+    assert labels == ["Qualifier 1", "Eliminator", "Qualifier 2", "Final"]
+    final = [m for m in svc.matches_of(tid) if m["label"] == "Final"][0]
+    assert t["champion"] == final["winner_id"]
+    assert "Champion" in svc.format_table(tid, 1)
+
+
+def test_playoff_shapes_for_classic_and_super3(svc):
+    for ref, n, labels in (("double_classic.json", 5, ["Semi-final 1", "Semi-final 2", "Final"]),
+                           ("single_super3.json", 4, ["Semi-final", "Final"])):
+        tid, teams = _tour(svc, ref, n)
+        svc.start_tournament(HOST, tid)
+        _play_out(svc, tid, winner=lambda m: "b")
+        assert [m["label"] for m in svc.matches_of(tid) if m["stage"] == 1] == labels
+        assert svc.tournament(tid)["champion"]
+    svc.db.run("DELETE FROM matches")
+
+
+def test_ipl_pairings_follow_the_table(svc):
+    tid, teams = _tour(svc, "single_ipl.json", 5)
+    svc.start_tournament(HOST, tid)
+    for i, m in enumerate(svc.matches_of(tid)):                              # T1 always wins, T5 always loses
+        order = {t: k for k, t in enumerate(teams)}
+        w = "a" if order[m["team_a"]] < order[m["team_b"]] else "b"
+        _finish(svc, m["id"], w)
+    svc.progress_tournament(tid)
+    po = {m["label"]: m for m in svc.matches_of(tid) if m["stage"] == 1}
+    assert {po["Qualifier 1"]["team_a"], po["Qualifier 1"]["team_b"]} == {teams[0], teams[1]}
+    assert {po["Eliminator"]["team_a"], po["Eliminator"]["team_b"]} == {teams[2], teams[3]}   # 5th is out
+    _finish(svc, po["Qualifier 1"]["id"], "a")                               # T1 to the final, T2 to Qualifier 2
+    _finish(svc, po["Eliminator"]["id"], "a")                                # T3 survives
+    svc.progress_tournament(tid)
+    q2 = [m for m in svc.matches_of(tid) if m["label"] == "Qualifier 2"][0]
+    assert {q2["team_a"], q2["team_b"]} == {teams[1], teams[2]}
+
+
+def test_tied_playoff_match_is_replayed(svc):
+    tid, teams = _tour(svc, "single_super3.json", 4)
+    svc.start_tournament(HOST, tid)
+    _play_out_stage = lambda: [(_finish(svc, m["id"], "a"), svc.progress_tournament(tid)) for m in
+                               svc.db.all("SELECT * FROM matches WHERE tournament_id=? AND status='scheduled'", tid)]
+    _play_out_stage()
+    semi = [m for m in svc.matches_of(tid) if m["label"] == "Semi-final"][0]
+    _finish(svc, semi["id"], None, a=2, b=2)
+    out = svc.progress_tournament(tid)
+    assert "replayed" in "\n".join(out)
+    replay = [m for m in svc.matches_of(tid) if m["label"].endswith("(replay)")][0]
+    assert (replay["team_a"], replay["team_b"]) == (semi["team_a"], semi["team_b"])
+    _finish(svc, replay["id"], "b")
+    svc.progress_tournament(tid)
+    final = [m for m in svc.matches_of(tid) if m["label"] == "Final"][0]
+    assert semi["team_b"] in (final["team_a"], final["team_b"])
+
+
+def test_points_table_deficit_nrr_and_priority(svc):
+    tid = svc.create_tournament("Free", OWNER, "ipl_classic.json")            # free mode: matches made by hand
+    svc.add_tournament_host(tid, HOST)
+    a, b, c = (svc.add_team(tid, f"T{i}", U1) for i in (1, 2, 3))
+    m1 = svc.create_match(tid, a, b)                                         # A beats B in round 1 of 3, 5-1
+    _finish(svc, m1, "a", n_rounds=3, dec=1, a=5, b=1)
+    m2 = svc.create_match(tid, b, c)                                         # B beats C in the last round, 3-2
+    _finish(svc, m2, "a", n_rounds=3, dec=3, a=3, b=2)
+    m3 = svc.create_match(tid, c, a)                                         # tie
+    _finish(svc, m3, None, n_rounds=3, dec=3, a=1, b=1)
+    rows = {r["team"]: r for r in svc.stage_table(tid, 0)}
+    assert rows["T1"]["deficit"] == 3 and rows["T1"]["nrr"] == 4             # R - r + 1 = 3 - 1 + 1
+    assert rows["T2"]["deficit"] == -3 + 1 and rows["T2"]["nrr"] == -4 + 1   # lost 3, won +1 (last round)
+    assert rows["T3"]["deficit"] == -1 and rows["T3"]["nrr"] == -1
+    assert (rows["T1"]["pts"], rows["T1"]["w"], rows["T1"]["t"]) == (3, 1, 1)
+    assert [r["team"] for r in svc.stage_table(tid, 0)] == ["T1", "T2", "T3"]      # pts 3, 2, 1
+    svc.set_setting(tid, "win_pts", "3")
+    assert rows["T1"]["pts"] == 3 and svc.stage_table(tid, 0)[0]["pts"] == 4
+    svc.set_setting(tid, "priority", "nrr, deficit, pts")
+    assert svc.tournament(tid)["priority"] == "nrr,deficit,pts"
+    with pytest.raises(UserError):
+        svc.set_setting(tid, "priority", "pts,pts,nrr")
+
+
+def test_groups_super_stage_and_playoffs(svc):
+    tid, teams = _tour(svc, "qkt_ipl.json", 12)
+    msgs = "\n".join(svc.start_tournament(HOST, tid))
+    assert "Group A" in msgs and "Group D" in msgs
+    ms = svc.matches_of(tid)
+    assert len(ms) == 12 and {m["grp"] for m in ms} == {1, 2, 3, 4}          # 4 groups of 3, single round robin
+    groups = {}
+    for r in svc.db.all("SELECT * FROM stage_teams WHERE tournament_id=? AND stage=0", tid):
+        groups.setdefault(r["grp"], []).append(r["team_id"])
+    assert sorted(len(v) for v in groups.values()) == [3, 3, 3, 3]
+    order = {t: k for k, t in enumerate(teams)}
+    for m in ms:
+        _finish(svc, m["id"], "a" if order[m["team_a"]] < order[m["team_b"]] else "b")
+    out = svc.progress_tournament(tid)
+    assert any("Qualified" in o for o in out)
+    t = svc.tournament(tid)
+    assert t["tstage"] == 1 and svc.stage_title(t, 1) == "Super 8"
+    assert len(svc.matches_of(tid)) == 12 + 28                               # 8 teams, single round robin
+    _play_out(svc, tid)
+    assert svc.tournament(tid)["champion"]
+    assert len([m for m in svc.matches_of(tid) if m["stage"] == 2]) == 4
+
+
+def test_bad_team_counts_are_reported(svc):
+    tid, _ = _tour(svc, "qkt_ipl.json", 10)
+    with pytest.raises(UserError, match="multiple of 4"):
+        svc.start_tournament(HOST, tid)
+    tid2, _ = _tour(svc, "single_ipl.json", 4)
+    with pytest.raises(UserError, match="can't|Lower"):
+        svc.start_tournament(HOST, tid2)                                      # 4 teams can't send 4 on
+
+
+def test_disqualify_promote_advance_and_free_mode(svc):
+    tid, teams = _tour(svc, "single_ipl.json", 6)
+    svc.start_tournament(HOST, tid)
+    svc.disqualify_team(HOST, tid, teams[0])                                  # their fixtures disappear
+    assert all(teams[0] not in (m["team_a"], m["team_b"]) for m in svc.matches_of(tid))
+    assert len(svc.matches_of(tid)) == 10                                     # 5 teams left, 10 pairs
+    with pytest.raises(UserError):
+        svc.disqualify_team(HOST, tid, teams[0])
+    assert svc.stage_table(tid, 0)[-1]["dq"] == 1                             # shown last
+    svc.promote_team(HOST, tid, teams[5])
+    ms = svc.matches_of(tid)
+    for m in ms[:3]:
+        _finish(svc, m["id"], "a")
+    out = svc.advance_stage(HOST, tid)                                        # ends the stage early
+    assert any("Qualified" in o for o in out)
+    seeds = [r["team_id"] for r in svc._stage_team_rows(tid, 1)]
+    assert len(seeds) == 4 and teams[5] in seeds and teams[0] not in seeds    # promoted team is in, DQ'd team is out
+    with pytest.raises(UserError):
+        svc.promote_team(HOST, tid, teams[1])                                 # playoffs are the last stage
+    # free mode stays as before
+    free = svc.create_tournament("Free", OWNER, "ipl_classic.json")
+    svc.add_tournament_host(free, HOST)
+    with pytest.raises(UserError, match="free fixtures"):
+        svc.start_tournament(HOST, free)
+    assert svc.format_table(free).startswith("📊 Free - standings")
+
+
+def _pick_row(svc, mid, team, stage, slot, dataset, player, year):
+    svc.db.run("INSERT INTO picks(match_id,team_id,stage,slot,dataset,player,year) VALUES(?,?,?,?,?,?,?)",
+               mid, team, stage, slot, dataset, player, year)
+
+
+def test_limits_per_stage_and_category(svc):
+    tid, teams = _tour(svc, "single_ipl.json", 5, maxyear_match=0)
+    svc.start_tournament(HOST, tid)
+    a = teams[0]
+    m0 = svc.matches_of(tid)[0]["id"]
+    m1 = svc.create_match(tid, teams[0], teams[1])
+    svc.db.run("UPDATE matches SET stage=1 WHERE id=?", m1)
+    _pick_row(svc, m0, a, 0, 0, "ipl_batters", "V Kohli", 2016)
+    assert svc.year_allowed(m1, a, 2016, "ipl_batters", "V Kohli") is None              # no extra rule yet
+    svc.add_limit(HOST, tid, [0, 1], "", 1)                                              # stages 1 and 2 share one use
+    assert "already used 1x" in svc.year_allowed(m1, a, 2016, "ipl_batters", "V Kohli")
+    assert svc.year_allowed(m1, a, 2015, "ipl_batters", "V Kohli") is None               # other years are fine
+    assert svc.year_allowed(m1, teams[1], 2016, "ipl_batters", "V Kohli") is None        # limits are per team
+    for r in svc.limits_of(tid):
+        svc.remove_limit(HOST, tid, r["id"])
+    svc.add_limit(HOST, tid, [1], "", 1)                                                 # stage 2 alone: stage 1 use doesn't count
+    assert svc.year_allowed(m1, a, 2016, "ipl_batters", "V Kohli") is None
+    svc.add_limit(HOST, tid, [0], "ipl_bowlers", 1)                                      # a category rule skips other categories
+    _pick_row(svc, m0, a, 1, 0, "ipl_bowlers", "V Kohli", 2016)
+    assert svc.year_allowed(m0, a, 2016, "ipl_batters", "V Kohli") is None
+    assert svc.year_allowed(m0, a, 2016, "ipl_bowlers", "V Kohli") is not None
+    with pytest.raises(UserError):
+        svc.add_limit(HOST, tid, [9], "", 1)
+    with pytest.raises(UserError):
+        svc.add_limit(HOST2, tid, [0], "", 1)                                            # hosts of this tournament only
+    assert "stage 1" in svc.describe_limit(svc.tournament(tid), svc.limits_of(tid)[-1])
+
+
+def test_single_category_rule_and_shapeshift(svc):
+    tid, teams = _tour(svc, "single_ipl.json", 5, maxyear_match=0)
+    svc.start_tournament(HOST, tid)
+    a = teams[0]
+    svc.add_to_squad(a, "V Kohli")
+    m0 = svc.matches_of(tid)[0]["id"]
+    _pick_row(svc, m0, a, 0, 0, "ipl_batters", "V Kohli", 2016)
+    assert svc.year_allowed(m0, a, 2016, "ipl_bowlers", "V Kohli") is None               # free by default
+    svc.set_setting(tid, "categories", "single")
+    why = svc.year_allowed(m0, a, 2016, "ipl_bowlers", "V Kohli")
+    assert why and "one category" in why
+    assert svc.year_allowed(m0, a, 2015, "ipl_bowlers", "V Kohli") is None               # only that player-year
+    assert svc.year_allowed(m0, a, 2016, "ipl_batters", "V Kohli") is None               # same category is fine
+    with pytest.raises(UserError):
+        svc.set_setting(tid, "categories", "weird")
+    rid, team_name, what = svc.request_shapeshift(U1, tid, ["T1", "kohli", "2016"])
+    assert (team_name, what) == ("T1", "V Kohli 2016")
+    with pytest.raises(UserError, match="already"):
+        svc.request_shapeshift(U1, tid, ["T1", "kohli", "2016"])
+    with pytest.raises(UserError):
+        svc.resolve_shapeshift(HOST2, rid, True)                                          # not a host here
+    svc.resolve_shapeshift(HOST, rid, True)
+    assert svc.year_allowed(m0, a, 2016, "ipl_bowlers", "V Kohli") is None
+    with pytest.raises(UserError):
+        svc.resolve_shapeshift(HOST, rid, False)                                          # already decided
+    with pytest.raises(UserError, match="Usage|find that team|squad players"):
+        svc.request_shapeshift(U1, tid, ["Nope", "kohli", "2016"])
+
+
+def test_squad_usage_shows_stage_limits_and_stats(svc):
+    tid, teams = _tour(svc, "single_ipl.json", 5, maxyear_tourn=3)
+    svc.start_tournament(HOST, tid)
+    a = teams[0]
+    svc.add_limit(HOST, tid, [0], "", 1)
+    m = svc.matches_of(tid)[0]
+    _finish(svc, m["id"], "a")
+    pa = m["team_a"]
+    _pick_row(svc, m["id"], pa, 0, 0, "ipl_batters", "V Kohli", 2016)
+    _pick_row(svc, m["id"], pa, 1, 0, "ipl_bowlers", "R Ashwin", 2016)
+    use = {u["player"]: u for u in svc.squad_usage(tid, pa)}
+    assert use["V Kohli"]["left"] == 0 and use["R Ashwin"]["left"] == 0                  # stage 1 rule: 1 use
+    svc.db.run("DELETE FROM limits")
+    assert {u["left"] for u in svc.squad_usage(tid, pa)} == {2}                          # only maxyear_tourn=3 left
+    svc.db.run("UPDATE tournaments SET max_year_tourn=0 WHERE id=?", tid)
+    assert {u["left"] for u in svc.squad_usage(tid, pa)} == {None}
+    # stats: round 0 won 3-1 by team a
+    svc.db.run("INSERT INTO round_results(match_id,round_idx,a_pts,b_pts) VALUES(?,?,?,?)", m["id"], 0, 3, 1)
+    svc.db.run("INSERT INTO round_results(match_id,round_idx,a_pts,b_pts) VALUES(?,?,?,?)", m["id"], 1, 0, 2)
+    _pick_row(svc, m["id"], m["team_b"], 0, 0, "ipl_batters", "RG Sharma", 2016)
+    rows = {(r["player"], r["year"]): r for r in svc.tournament_stats(tid)}
+    assert (rows[("V Kohli", 2016)]["w"], rows[("V Kohli", 2016)]["l"]) == (1, 0)
+    assert (rows[("R Ashwin", 2016)]["w"], rows[("R Ashwin", 2016)]["l"]) == (0, 1)
+    assert rows[("RG Sharma", 2016)]["l"] == 1
+    assert [r["player"] for r in svc.tournament_stats(tid, "kohli")] == ["V Kohli"]
+
+
+def test_custom_tournament_format_permanence_and_deletion(svc):
+    spec = {"name": "My Cup", "stages": [{"type": "rr1", "qualify": 3}, {"type": "super3"}]}
+    ref = svc.save_tformat(HOST, spec)
+    assert ref not in [r for r, _ in svc.public_tformats()] and ref in [r for r, _ in svc.available_tformats(HOST)]
+    assert ref not in [r for r, _ in svc.available_tformats(U2)]
+    with pytest.raises(UserError):
+        svc.make_tformat_permanent(HOST, ref)
+    svc.make_tformat_permanent(OWNER, ref)
+    assert ref in [r for r, _ in svc.public_tformats()]
+    tid = svc.create_tournament("T", OWNER, "ipl_classic.json")
+    svc.add_tournament_host(tid, HOST)
+    svc.set_tformat(HOST, tid, ref)
+    with pytest.raises(UserError, match="used by"):
+        svc.delete_tformat(OWNER, ref)
+    svc.set_tformat(HOST, tid, "")
+    assert svc.delete_tformat(OWNER, ref) == "My Cup"
+    with pytest.raises(UserError):
+        svc.delete_tformat(OWNER, "single_ipl.json")
+    t2 = svc.save_tformat(U1, spec)
+    svc.db.run("UPDATE tformats SET created_at=1 WHERE id=?", int(t2[3:]))
+    svc.purge_temporary_tformats()
+    assert not svc.db.one("SELECT 1 FROM tformats WHERE id=?", int(t2[3:]))
+
+
+def test_real_match_in_a_structured_tournament_records_rounds_for_the_table(svc):
+    ref = svc.save_tformat(OWNER, {"name": "Just a league", "stages": [{"type": "rr1"}]})
+    tid = svc.create_tournament("League", OWNER, "ipl_classic.json")
+    svc.add_tournament_host(tid, HOST)
+    svc.set_tformat(HOST, tid, ref)
+    ta, tb, tc = svc.add_team(tid, "Alpha", U1), svc.add_team(tid, "Beta", U2), svc.add_team(tid, "Gamma", U2)
+    for team, squad in ((ta, A_SQUAD), (tb, B_SQUAD), (tc, B_SQUAD)):
+        for pl in squad:
+            svc.add_to_squad(team, pl)
+        svc.submit_squad(team)
+    svc.start_tournament(HOST, tid)
+    m = svc.matches_of(tid)[0]
+    svc.start_match(m["id"])
+    for team in (m["team_a"], m["team_b"]):
+        pick_all(svc, m["id"], team)
+    out = svc.resolve(m["id"])
+    while not out.finished:                                                   # keep playing tied rounds
+        for team in (m["team_a"], m["team_b"]):
+            pick_all(svc, m["id"], team)
+        out = svc.resolve(m["id"])
+    done = svc.match(m["id"])
+    assert done["n_rounds"] == 3 and 1 <= done["dec_round"] <= 3 and done["stage"] == 0
+    assert svc.db.one("SELECT COUNT(*) n FROM round_results WHERE match_id=?", m["id"])["n"] == done["dec_round"]
+    rows = {r["id"]: r for r in svc.stage_table(tid, 0)}
+    if done["winner_id"]:
+        assert rows[done["winner_id"]]["deficit"] == 3 - done["dec_round"] + 1
+    assert svc.progress_tournament(tid) == []                                 # the other matches are still to play
+    _play_out(svc, tid)
+    assert svc.tournament(tid)["champion"] and svc.tournament(tid)["tstage"] == 1

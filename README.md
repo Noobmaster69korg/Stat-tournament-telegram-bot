@@ -126,3 +126,38 @@ Anyone in a group linked to a tournament can use `/squaddetails <tournament id> 
 
 - A team can have several owners. `/addteam <id> @owner @coowner Team Name` or later `/addowner <team id> @user` and `/removeowner <team id> @user` (a team always keeps at least one owner). Every owner can edit and submit the squad and make picks. Each owner gets the pick buttons; the first to answer fills a slot and the other is told to use the newest buttons. `/changeowner` hands the team to one person only.
 - The bot owner can turn any temporary format into a permanent one from `/myformats` (the ⭐ button). The maker is told, and it then shows in `/availableformats` for everyone.
+
+## Tournament structures (stages)
+
+`/tournamentformat <id>` (host or owner) chooses how a tournament runs; `/available_tournament_formats` lists them for everyone.
+Built in: Single or Double Round Robin + IPL Playoffs / Classic KO / Super 3 KO, and the QKT format (Group Stage with 4 groups,
+top 2 of each → "Super 8" round robin → playoffs). **Free fixtures** (the old behaviour: the host creates every match with
+`/fixture`) is the default. Hosts can also **build their own** from stage types (single/double round robin, group stage,
+IPL playoffs, Classic KO, Super 3 KO) and say how many teams qualify after each stage. The owner can make a custom one
+permanent from `/mytournamentformats`; others' are kept 7 days unless a tournament uses them.
+
+- `/starttournament <id>` creates stage 1 and its fixtures (random order; groups are drawn at random and must be equal).
+  Matches are started with `/startmatch`. When every match of a stage is done the table is posted, the qualifiers are
+  announced and the next stage's fixtures are created automatically. Playoff matches appear as soon as their teams are known.
+  A tied playoff match is replayed. The winner of the last stage (or the Final) is the champion.
+- The host can edit fixtures (`/fixture`, `/deletematch`), `/promote <id> <team id>` a team to the next stage,
+  `/disqualify` (and `/reinstate`) a team (its unplayed fixtures are dropped; in playoffs the opponent gets a walkover),
+  and `/advance <id>` to end a round-robin stage early.
+- Each stage has its own points table (`/table <id> [stage]`): Played, Won, Lost, Tied, Points, **Deficit** and **NRR**.
+  Deficit: a match decided in round r of R rounds gives the winner +(R-r+1) and the loser the same as a minus
+  (tied matches give 0). NRR: the points margin of the deciding round. Win/tie points and the ranking order are
+  set with `/settings <id> win_pts|tie_pts|priority`, e.g. `/settings 1 priority pts,deficit,nrr`.
+
+## Limits, categories and statistics
+
+- `/limits <id>` adds limits for chosen stages (tick several to share one combined limit) and chosen categories
+  (batters, bowlers, all-rounders, keepers... each can have its own number). A limit always means: the same player-year
+  in the same category, used by one team. The older `maxyear_match` / `maxyear_tourn` settings still work and are combined with these.
+- `/settings <id> categories single` makes a player-year belong to one category only; a team owner asks the host to
+  allow an exception with `/shapeshift <id> <team name> <player> <year>` (the host gets Allow/Refuse buttons).
+- `/tournamentstats <id> [player]` shows rounds won, lost and tied by every player-year used in the tournament (for fun).
+- `/squaddetails` now also reflects stage and category limits.
+
+## Help
+
+`/help` shows four buttons (Everyone, Owners, Hosts, Owner); each shows only its own commands.

@@ -13,7 +13,9 @@ from pathlib import Path
 
 from . import render
 from .db import DB
+from .errors import UserError
 from .engine import ComponentResult, MatchFormat, Pick, RoundResult, play_component
+from .stages import PRIORITY_KEYS, StageMixin
 from .stats import ROOT, StatDB
 
 SETTINGS = {  # command name -> column
@@ -25,10 +27,6 @@ SETTINGS = {  # command name -> column
 }
 
 
-class UserError(Exception):
-    """A problem to show the user in plain words."""
-
-
 @dataclass
 class Outcome:
     messages: list[str] = field(default_factory=list)
@@ -36,13 +34,14 @@ class Outcome:
     needs_tiebreak: bool = False     # an extra round is waiting for picks
 
 
-class Service:
+class Service(StageMixin):
     def __init__(self, db: DB, statdb: StatDB, owner_id: int, formats_dir: Path = ROOT / "formats"):
         self.db, self.stats, self.owner_id, self.formats_dir = db, statdb, int(owner_id), Path(formats_dir)
         # formats made by the owner are permanent; give older formats from others a fresh 7-day clock once
         self.db.run("UPDATE formats SET permanent=1 WHERE owner_id=?", self.owner_id)
         self.db.run("UPDATE formats SET created_at=? WHERE created_at=0", int(time.time()))
         self.purge_temporary_formats()
+        self.purge_temporary_tformats()
         # every team has its owner(s) in team_owners (teams.owner_id stays as the first, "main" owner)
         self.db.run("INSERT OR IGNORE INTO team_owners(team_id,user_id) SELECT id, owner_id FROM teams")
 
@@ -316,8 +315,20 @@ class Service:
         return t
 
     def set_setting(self, tid: int, key: str, value: str) -> None:
+        if key == "priority":
+            keys = [k.strip() for k in value.lower().replace(">", ",").split(",") if k.strip()]
+            if sorted(keys) != sorted(PRIORITY_KEYS):
+                raise UserError("Give the three in your order, e.g. /settings <id> priority pts,deficit,nrr")
+            self.db.run("UPDATE tournaments SET priority=? WHERE id=?", ",".join(keys), tid)
+            return
+        if key == "categories":
+            if value.lower() not in ("free", "single"):
+                raise UserError("categories must be 'free' (a player-year can be used in any category) or "
+                                "'single' (one category per player-year, /shapeshift asks the host to allow more).")
+            self.db.run("UPDATE tournaments SET categories=? WHERE id=?", value.lower(), tid)
+            return
         if key not in SETTINGS:
-            raise UserError("Unknown setting. Options: " + ", ".join(SETTINGS))
+            raise UserError("Unknown setting. Options: " + ", ".join(list(SETTINGS) + ["priority", "categories"]))
         if not value.lstrip("-").isdigit() or int(value) < 0:
             raise UserError("The value must be a whole number (0 means no limit for the year limits).")
         self.db.run(f"UPDATE tournaments SET {SETTINGS[key]}=? WHERE id=?", int(value), tid)
@@ -449,7 +460,9 @@ class Service:
         for t in (team_a, team_b):
             if self.team(t)["tournament_id"] != tid:
                 raise UserError("Both teams must belong to this tournament.")
-        return self.db.run("INSERT INTO matches(tournament_id,team_a,team_b) VALUES(?,?,?)", tid, team_a, team_b)
+        t = self.tournament(tid)
+        return self.db.run("INSERT INTO matches(tournament_id,team_a,team_b,stage) VALUES(?,?,?,?)",
+                           tid, team_a, team_b, self.current_stage(t))
 
     def match(self, mid: int):
         m = self.db.one("SELECT * FROM matches WHERE id=?", mid)
@@ -520,7 +533,7 @@ class Service:
         lim = t["max_year_tourn"]
         if lim and self._year_use(player, year, team_id, dataset, None, t["id"]) >= lim:
             return f"{what} was already used {lim}x in this tournament"
-        return None
+        return self.rule_block(m, t, team_id, year, dataset, player, what)
 
     def year_options(self, mid: int, team_id: int, dataset: str, player: str) -> list[tuple[int, str | None]]:
         """Every season the player has, each with None (pickable) or the reason it is blocked."""
@@ -597,7 +610,10 @@ class Service:
         comps = [play_component(self.stats, fmt.stages()[si][1],
                                 self._picks(m["id"], a["id"], si), self._picks(m["id"], b["id"], si))
                  for si in stage_ids]
-        return RoundResult(rnd, comps)
+        rr = RoundResult(rnd, comps)
+        self.db.run("INSERT OR REPLACE INTO round_results(match_id,round_idx,a_pts,b_pts) VALUES(?,?,?,?)",
+                    m["id"], ri, rr.a_pts, rr.b_pts)
+        return rr
 
     def _totals(self, m) -> tuple[int, int]:
         r = self.match(m["id"])
@@ -652,9 +668,9 @@ class Service:
                     msgs.append(f"⚖️ Level at {ta}-{tb}!\n\n{nxt}")
                 self.db.run("UPDATE matches SET status='tiebreak_picking', cur_round=? WHERE id=?", j, m["id"])
                 return Outcome(msgs, needs_tiebreak=True)
-        return self._finish(m, a, b, ta, tb, msgs)
+        return self._finish(m, a, b, ta, tb, msgs, after + 1)
 
-    def _finish(self, m, a, b, ta, tb, msgs) -> Outcome:
+    def _finish(self, m, a, b, ta, tb, msgs, dec_round: int = 1) -> Outcome:
         winner = a["id"] if ta > tb else b["id"] if tb > ta else None
         if winner is None:
             result = f"Match TIED {ta}-{tb} between {a['name']} and {b['name']}."
@@ -666,7 +682,8 @@ class Service:
             self.db.run("DELETE FROM held_messages WHERE match_id=?", m["id"])
             msgs = ["🔓 Time to reveal the players of the earlier rounds!"] + held + msgs
         msgs.append(("🏆 " if winner else "🤝 ") + result)
-        self.db.run("UPDATE matches SET status='done', winner_id=?, result=? WHERE id=?", winner, result, m["id"])
+        self.db.run("UPDATE matches SET status='done', winner_id=?, result=?, n_rounds=?, dec_round=? WHERE id=?",
+                    winner, result, len(self._fmt_of(m).rounds), dec_round, m["id"])
         return Outcome(msgs, finished=True)
 
     # ---------------- removing things ----------------
@@ -674,6 +691,7 @@ class Service:
         for mid in mids:
             self.db.run("DELETE FROM picks WHERE match_id=?", mid)
             self.db.run("DELETE FROM held_messages WHERE match_id=?", mid)
+            self.db.run("DELETE FROM round_results WHERE match_id=?", mid)
             self.db.run("DELETE FROM matches WHERE id=?", mid)
 
     def delete_tournament(self, uid: int, tid: int) -> str:
@@ -686,7 +704,7 @@ class Service:
         for tm in self.teams_of(tid):
             self.db.run("DELETE FROM squad WHERE team_id=?", tm["id"])
             self.db.run("DELETE FROM team_owners WHERE team_id=?", tm["id"])
-        for table in ("teams", "groups", "tournament_hosts"):
+        for table in ("teams", "groups", "tournament_hosts", "stage_teams", "limits", "shapeshifts"):
             self.db.run(f"DELETE FROM {table} WHERE tournament_id=?", tid)
         self.db.run("DELETE FROM tournaments WHERE id=?", tid)
         return t["name"]
@@ -706,6 +724,8 @@ class Service:
         self._drop_matches([m["id"] for m in ms])
         self.db.run("DELETE FROM squad WHERE team_id=?", team_id)
         self.db.run("DELETE FROM team_owners WHERE team_id=?", team_id)
+        self.db.run("DELETE FROM stage_teams WHERE team_id=?", team_id)
+        self.db.run("DELETE FROM shapeshifts WHERE team_id=?", team_id)
         self.db.run("DELETE FROM teams WHERE id=?", team_id)
         return tm["name"], len(ms)
 
@@ -755,7 +775,13 @@ class Service:
             "SELECT p.player, p.dataset, p.year, COUNT(*) n FROM picks p JOIN matches m ON m.id=p.match_id "
             "WHERE m.tournament_id=? AND p.team_id=? AND m.status='done' "
             "GROUP BY p.player, p.dataset, p.year ORDER BY p.player, p.dataset, p.year", tid, team_id)
-        return [dict(r) for r in rows]
+        t = self.tournament(tid)
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["left"] = self.usage_left(t, team_id, d["player"], d["year"], d["dataset"])   # None = no limit applies
+            out.append(d)
+        return out
 
     # ---------------- single matches (no squads; anyone can play) ----------------
     def is_single(self, tid: int) -> bool:
@@ -844,30 +870,3 @@ class Service:
                     mid, team_id, si, slot, leg.dataset, player, int(year))
 
     # ---------------- standings ----------------
-    def standings(self, tid: int) -> list[dict]:
-        t = self.tournament(tid)
-        rows = {tm["id"]: dict(team=tm["name"], p=0, w=0, l=0, t=0, pts=0, sf=0, sa=0) for tm in self.teams_of(tid)}
-        for m in self.db.all("SELECT * FROM matches WHERE tournament_id=? AND status='done'", tid):
-            for me, other, mine, theirs in ((m["team_a"], m["team_b"], m["a_pts"], m["b_pts"]),
-                                            (m["team_b"], m["team_a"], m["b_pts"], m["a_pts"])):
-                r = rows[me]
-                r["p"] += 1
-                r["sf"] += mine
-                r["sa"] += theirs
-                if m["winner_id"] is None:
-                    r["t"] += 1
-                    r["pts"] += t["tie_pts"]
-                elif m["winner_id"] == me:
-                    r["w"] += 1
-                    r["pts"] += t["win_pts"]
-                else:
-                    r["l"] += 1
-        return sorted(rows.values(), key=lambda r: (-r["pts"], -(r["sf"] - r["sa"]), -r["sf"], r["team"]))
-
-    def format_table(self, tid: int) -> str:
-        t = self.tournament(tid)
-        lines = [f"📊 {t['name']} - standings", "Team | P W L T | Pts | Stat pts +/-"]
-        for i, r in enumerate(self.standings(tid), 1):
-            lines.append(f"{i}. {r['team']} | {r['p']} {r['w']} {r['l']} {r['t']} | {r['pts']} | "
-                         f"{r['sf']}-{r['sa']} ({r['sf'] - r['sa']:+d})")
-        return "\n".join(lines)

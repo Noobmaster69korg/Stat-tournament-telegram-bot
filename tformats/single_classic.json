@@ -1,0 +1,12 @@
+{
+  "name": "Single Round Robin + Classic KO",
+  "stages": [
+    {
+      "type": "rr1",
+      "qualify": 4
+    },
+    {
+      "type": "classic"
+    }
+  ]
+}

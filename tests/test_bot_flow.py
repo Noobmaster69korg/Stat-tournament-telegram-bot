@@ -632,3 +632,125 @@ def test_coowner_commands_and_make_permanent_button():
         out = await h.cmd(bot.availableformats, BOB, "bob")
         assert "Alice Cup" in out
     asyncio.run(run())
+
+
+def _keyboard_data(m):
+    kb = m.reply_text.call_args[1]["reply_markup"]
+    return [b.callback_data for row in kb.inline_keyboard for b in row]
+
+
+def test_help_has_four_buttons_and_each_shows_only_its_commands():
+    async def run():
+        h = Harness()
+        await h.cmd(bot.start, ALICE, "alice")
+        upd, m = h.msg(ALICE, "alice")
+        await bot.help_cmd(upd, h.ctx(ALICE))
+        assert m.reply_text.call_args[0][0] == bot.HELP_MENU
+        assert _keyboard_data(m) == ["hp:ev", "hp:to", "hp:ho", "hp:ow"]
+        for key, must, must_not in (("ev", "/availableformats", "/broadcast"), ("to", "/squad", "/match "),
+                                    ("ho", "/tournamentformat", "/broadcast"), ("ow", "/broadcast", "/squad -")):
+            q, _ = await h.press(bot.cb_help, ALICE, "alice", f"hp:{key}")
+            text = q.edit_message_text.call_args[0][0]
+            assert must in text and must_not not in text and len(text) < 4000
+        q, _ = await h.press(bot.cb_help, ALICE, "alice", "hp:menu")
+        assert q.edit_message_text.call_args[0][0] == bot.HELP_MENU
+    asyncio.run(run())
+
+
+def test_tournament_structure_commands_through_handlers():
+    async def run():
+        h = Harness()
+        for uid, un in ((OWNER, "own"), (HOST, "host"), (ALICE, "alice"), (BOB, "bob")):
+            await h.cmd(bot.start, uid, un)
+        out = await h.cmd(bot.available_tournament_formats, ALICE, "alice")
+        assert "Single Round Robin + IPL Playoffs" in out or "Free fixtures" in out
+        await h.cmd(bot.newtournament, OWNER, "own", "Cup")
+        await h.press(bot.cb_newtournament, OWNER, "own", "nt:0")
+        await h.cmd(bot.addhost, OWNER, "own", "1", "@host")
+        assert "not a host" in await h.cmd(bot.tournamentformat, ALICE, "alice", "1")
+
+        # build my own: single round robin (top 4) + IPL playoffs
+        upd, m = h.msg(HOST, "host")
+        await bot.tournamentformat(upd, h.ctx(HOST, ["1"]))
+        assert "tf:build:1" in _keyboard_data(m)
+        await h.press(bot.cb_tf, HOST, "host", "tf:build:1")
+        await h.press(bot.cb_tb, HOST, "host", "tb:type:rr1")
+        await h.press(bot.cb_tb, HOST, "host", "tb:q:4")
+        q, _ = await h.press(bot.cb_tb, HOST, "host", "tb:type:ipl")
+        assert "Type a name" in q.edit_message_text.call_args[0][0]
+        await h.type_text(HOST, "host", "Mini League")
+        t = h.svc.tournament(1)
+        assert h.svc.tspec(t)["name"] == "Mini League" and h.svc.tspec(t)["stages"][1]["type"] == "ipl"
+        assert t["tformat"].startswith("db:")
+
+        # a bad build is explained and can be redone
+        await h.press(bot.cb_tf, HOST, "host", "tf:build:1")
+        await h.press(bot.cb_tb, HOST, "host", "tb:type:rr1")
+        await h.press(bot.cb_tb, HOST, "host", "tb:q:3")
+        q, _ = await h.press(bot.cb_tb, HOST, "host", "tb:type:ipl")
+        assert "needs exactly 4" in q.edit_message_text.call_args_list[-2][0][0]
+        await h.press(bot.cb_tb, HOST, "host", "tb:cancel")
+
+        # pick a built-in, add teams, link a group, start
+        upd, m = h.msg(HOST, "host")
+        await bot.tournamentformat(upd, h.ctx(HOST, ["1"]))
+        names = [b.text for row in m.reply_text.call_args[1]["reply_markup"].inline_keyboard for b in row]
+        i = names.index("Single Round Robin + IPL Playoffs") - 1
+        q, _ = await h.press(bot.cb_tf, HOST, "host", f"tf:set:1:{i}")
+        assert "now uses" in q.edit_message_text.call_args[0][0]
+        await h.cmd(bot.linkgroup, HOST, "host", "1", chat_type="supergroup", chat_id=GROUP)
+        for n in range(5):
+            await h.cmd(bot.addteam, HOST, "host", "1", "@alice", f"Team{n}")
+        await h.cmd(bot.starttournament, HOST, "host", "1")
+        assert any(c == GROUP and "Stage 1" in t and "begins" in t for c, t in h.sent)
+        assert len(h.svc.matches_of(1)) == 10
+        assert "[Single Round Robin]" in await h.cmd(bot.matches, ALICE, "alice", "1")
+        out = await h.cmd(bot.table, ALICE, "alice", "1")
+        assert "Def" in out and "NRR" in out and "Single Round Robin" in out
+        assert "Stage 1" in await h.cmd(bot.table, ALICE, "alice", "1", "1")
+        assert "stages 1 to 2" in await h.cmd(bot.table, ALICE, "alice", "1", "5")
+
+        # host tools
+        assert "will go through" in await h.cmd(bot.promote, HOST, "host", "1", "5")
+        await h.cmd(bot.disqualify, HOST, "host", "1", "1")
+        assert any(c == GROUP and "disqualified" in t for c, t in h.sent)
+        assert "back in" in await h.cmd(bot.reinstate, HOST, "host", "1", "1")
+        assert "not a host" in await h.cmd(bot.promote, ALICE, "alice", "1", "5")
+    asyncio.run(run())
+
+
+def test_limits_wizard_shapeshift_and_stats_commands():
+    async def run():
+        h = Harness()
+        for uid, un in ((OWNER, "own"), (HOST, "host"), (ALICE, "alice")):
+            await h.cmd(bot.start, uid, un)
+        await h.cmd(bot.newtournament, OWNER, "own", "Cup")
+        await h.press(bot.cb_newtournament, OWNER, "own", "nt:0")
+        await h.cmd(bot.addhost, OWNER, "own", "1", "@host")
+        await h.cmd(bot.addteam, HOST, "host", "1", "@alice", "Alpha")
+        # free mode has one stage, so the wizard skips the stage question
+        await h.press(bot.cb_limits, HOST, "host", "lm:new:1")
+        q, _ = await h.press(bot.cb_limits, HOST, "host", "lm:cat:1:0")
+        assert "How many times" in q.edit_message_text.call_args[0][0]
+        q, _ = await h.press(bot.cb_limits, HOST, "host", "lm:n:1:2")
+        assert "Limit added" in q.edit_message_text.call_args[0][0]
+        assert len(h.svc.limits_of(1)) == 1
+        q, _ = await h.press(bot.cb_limits, HOST, "host", f"lm:del:1:{h.svc.limits_of(1)[0]['id']}")
+        assert "removed" in q.edit_message_text.call_args[0][0] and not h.svc.limits_of(1)
+        assert "priority = pts,deficit,nrr" in await h.cmd(bot.settings, HOST, "host", "1")
+        assert "priority = nrr,pts,deficit" in await h.cmd(bot.settings, HOST, "host", "1", "priority", "nrr,", "pts,", "deficit")
+
+        # shapeshift
+        await h.cmd(bot.settings, HOST, "host", "1", "categories", "single")
+        await h.add_player(ALICE, "alice", 1, "kohli", "V Kohli")
+        assert "Request sent" in await h.cmd(bot.shapeshift, ALICE, "alice", "1", "Alpha", "kohli", "2016")
+        host_msgs = [t for c, t in h.sent if c == HOST and "more than one category" in t]
+        assert host_msgs
+        rid = h.svc.db.one("SELECT id FROM shapeshifts")["id"]
+        q, _ = await h.press(bot.cb_shapeshift, HOST, "host", f"ss:ok:{rid}")
+        assert "allowed" in q.edit_message_text.call_args[0][0]
+        assert any(c == ALICE and "allowed" in t for c, t in h.sent)
+
+        # stats
+        assert "No player-year" in await h.cmd(bot.tournamentstats, ALICE, "alice", "1")
+    asyncio.run(run())
