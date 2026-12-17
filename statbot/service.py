@@ -15,7 +15,7 @@ from . import render
 from .db import DB
 from .errors import UserError
 from .engine import ComponentResult, MatchFormat, Pick, RoundResult, play_component
-from .stages import PRIORITY_KEYS, StageMixin
+from .stages import PLAYOFF_SIZE, PRIORITY_KEYS, StageMixin
 from .stats import ROOT, StatDB
 
 SETTINGS = {  # command name -> column
@@ -685,6 +685,54 @@ class Service(StageMixin):
         self.db.run("UPDATE matches SET status='done', winner_id=?, result=?, n_rounds=?, dec_round=? WHERE id=?",
                     winner, result, len(self._fmt_of(m).rounds), dec_round, m["id"])
         return Outcome(msgs, finished=True)
+
+    # ---------------- stopping a match / correcting a result ----------------
+    def _managed_match(self, uid: int, mid: int):
+        m = self.match(mid)
+        if self.is_single(m["tournament_id"]):
+            raise UserError("Friendly matches aren't managed by hosts.")
+        self.require_host_of(uid, m["tournament_id"])
+        return m
+
+    def stop_match(self, uid: int, mid: int) -> None:
+        """Host: call off a match that is being picked or played; it goes back to 'scheduled' with no picks."""
+        m = self._managed_match(uid, mid)
+        if m["status"] not in ("picking", "tiebreak_picking"):
+            raise UserError(f"Only a match in progress can be stopped (match {mid} is '{m['status']}'). "
+                            f"To change a finished match use /setresult, to remove one use /deletematch.")
+        self.db.run("DELETE FROM picks WHERE match_id=?", mid)
+        self.db.run("DELETE FROM held_messages WHERE match_id=?", mid)
+        self.db.run("DELETE FROM round_results WHERE match_id=?", mid)
+        self.db.run("UPDATE matches SET status='scheduled', cur_round=0, a_pts=NULL, b_pts=NULL, winner_id=NULL, "
+                    "result=NULL, n_rounds=0, dec_round=0 WHERE id=?", mid)
+
+    def set_result(self, uid: int, mid: int, winner: int | None) -> list[str]:
+        """Host: correct the winner (or make it a tie) of a finished match. -> messages to announce."""
+        m = self._managed_match(uid, mid)
+        if m["status"] != "done":
+            raise UserError(f"Match {mid} isn't finished yet (it is '{m['status']}').")
+        if winner is not None and winner not in (m["team_a"], m["team_b"]):
+            raise UserError("The winner must be one of the two teams of that match.")
+        t = self.tournament(m["tournament_id"])
+        spec = self.tspec(t)
+        if spec:
+            if t["tstage"] >= len(spec["stages"]):
+                raise UserError("The tournament is already over, so its results are locked. "
+                                "The owner can still /deletematch and replay it.")
+            if m["stage"] < t["tstage"]:
+                raise UserError(f"Stage {m['stage'] + 1} is already over and the next stage was built from it. "
+                                f"The result is locked.")
+            if spec["stages"][m["stage"]]["type"] in PLAYOFF_SIZE and self.db.one(
+                    "SELECT 1 FROM matches WHERE tournament_id=? AND stage=? AND id>?", t["id"], m["stage"], mid):
+                raise UserError("Later playoff matches were created from this result. Delete them first with "
+                                "/deletematch (latest first), then change the result.")
+        a, b = self.team(m["team_a"]), self.team(m["team_b"])
+        if winner is None:
+            text = f"Match TIED between {a['name']} and {b['name']} (result set by the host)."
+        else:
+            text = f"{self.team(winner)['name']} win the match (result set by the host)."
+        self.db.run("UPDATE matches SET winner_id=?, result=? WHERE id=?", winner, text, mid)
+        return [f"✏️ Match {mid} ({a['name']} vs {b['name']}): result corrected. {text}"] + self.progress_tournament(t["id"])
 
     # ---------------- removing things ----------------
     def _drop_matches(self, mids: list[int]) -> None:

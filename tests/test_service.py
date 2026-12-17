@@ -1071,3 +1071,71 @@ def test_each_category_can_have_its_own_limit_in_a_four_category_tournament(svc)
     _pick_row(svc, mid, ta, 3, 1, "test_wk", "V Kohli", 2016)
     assert svc.year_allowed(mid, ta, 2016, "test_allrounder", "V Kohli") is not None   # now at 2
     assert svc.year_allowed(mid, ta, 2016, "test_wk", "V Kohli") is not None
+
+
+def test_host_can_stop_a_match_in_progress_and_restart_it(svc):
+    tid, ta, tb, mid = setup_match(svc, A_SQUAD, B_SQUAD)
+    with pytest.raises(UserError, match="in progress"):
+        svc.stop_match(HOST, mid)                                             # still scheduled
+    svc.start_match(mid)
+    pick_all(svc, mid, ta)
+    assert svc.db.one("SELECT COUNT(*) n FROM picks WHERE match_id=?", mid)["n"] > 0
+    with pytest.raises(UserError):
+        svc.stop_match(HOST2, mid)                                            # not a host of this tournament
+    svc.stop_match(HOST, mid)
+    m = svc.match(mid)
+    assert m["status"] == "scheduled" and m["cur_round"] == 0
+    assert svc.db.one("SELECT COUNT(*) n FROM picks WHERE match_id=?", mid)["n"] == 0
+    svc.start_match(mid)                                                      # and it can be played again, fully
+    out = None
+    while not out or not out.finished:
+        for team in (ta, tb):
+            pick_all(svc, mid, team)
+        out = svc.resolve(mid)
+    assert svc.match(mid)["status"] == "done"
+    with pytest.raises(UserError, match="in progress"):
+        svc.stop_match(HOST, mid)                                             # finished matches use /setresult
+
+
+def test_host_can_correct_a_result_and_the_table_follows(svc):
+    tid = svc.create_tournament("Free", OWNER, "ipl_classic.json")
+    svc.add_tournament_host(tid, HOST)
+    a, b = svc.add_team(tid, "T1", U1), svc.add_team(tid, "T2", U2)
+    m = svc.create_match(tid, a, b)
+    with pytest.raises(UserError, match="isn't finished"):
+        svc.set_result(HOST, m, a)
+    _finish(svc, m, "a", n_rounds=3, dec=1, a=5, b=1)
+    rows = {r["team"]: r for r in svc.stage_table(tid, 0)}
+    assert rows["T1"]["w"] == 1 and rows["T1"]["deficit"] == 3
+    msgs = svc.set_result(HOST, m, b)                                         # the host says T2 actually won
+    assert "corrected" in msgs[0] and "T2 win" in svc.match(m)["result"]
+    rows = {r["team"]: r for r in svc.stage_table(tid, 0)}
+    assert rows["T2"]["w"] == 1 and rows["T2"]["pts"] == 2 and rows["T1"]["l"] == 1 and rows["T2"]["deficit"] == 3
+    svc.set_result(OWNER, m, None)                                            # then it was a tie after all
+    rows = {r["team"]: r for r in svc.stage_table(tid, 0)}
+    assert rows["T1"]["t"] == rows["T2"]["t"] == 1 and rows["T1"]["pts"] == 1 and rows["T1"]["deficit"] == 0
+    with pytest.raises(UserError, match="one of the two"):
+        svc.set_result(HOST, m, 9999)
+    with pytest.raises(UserError):
+        svc.set_result(HOST2, m, a)
+
+
+def test_result_corrections_are_locked_once_later_stages_depend_on_them(svc):
+    tid, teams = _tour(svc, "single_ipl.json", 5)
+    svc.start_tournament(HOST, tid)
+    first = svc.matches_of(tid)[0]["id"]
+    for m in svc.matches_of(tid):
+        _finish(svc, m["id"], "a")
+    svc.progress_tournament(tid)                                              # playoffs begin, stage 1 is over
+    with pytest.raises(UserError, match="already over"):
+        svc.set_result(HOST, first, None)
+    po = {m["label"]: m for m in svc.matches_of(tid) if m["stage"] == 1}
+    _finish(svc, po["Qualifier 1"]["id"], "a")
+    _finish(svc, po["Eliminator"]["id"], "a")
+    svc.progress_tournament(tid)                                              # Qualifier 2 now exists
+    with pytest.raises(UserError, match="Later playoff matches"):
+        svc.set_result(HOST, po["Qualifier 1"]["id"], po["Qualifier 1"]["team_b"])
+    q2 = [m for m in svc.matches_of(tid) if m["label"] == "Qualifier 2"][0]
+    _play_out(svc, tid)
+    with pytest.raises(UserError, match="over"):
+        svc.set_result(HOST, q2["id"], q2["team_b"])

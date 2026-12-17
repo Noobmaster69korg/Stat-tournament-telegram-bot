@@ -792,3 +792,49 @@ def test_table_command_sends_a_png_picture():
         await bot.table(upd, h.ctx(ALICE, ["1", "text"]))
         assert "Team0" in m.reply_text.call_args[0][0]
     asyncio.run(run())
+
+
+def test_stopmatch_setresult_and_parallel_matches_for_one_team():
+    async def run():
+        h = Harness()
+        svc = h.svc
+        for uid, un in ((OWNER, "own"), (HOST, "host"), (ALICE, "alice"), (BOB, "bob")):
+            await h.cmd(bot.start, uid, un)
+        tid = svc.create_tournament("T", OWNER, "ipl_classic.json")
+        svc.add_tournament_host(tid, HOST)
+        svc.set_setting(tid, "maxyear_match", "0")
+        ta, tb, tc = svc.add_team(tid, "Alpha", ALICE), svc.add_team(tid, "Beta", BOB), svc.add_team(tid, "Gamma", BOB)
+        for team in (ta, tb, tc):
+            for n in ("V Kohli", "Shubman Gill", "Rashid Khan", "DJ Bravo", "HV Patel"):
+                svc.add_to_squad(team, n)
+            svc.set_locked(team, True)
+        m1, m2 = svc.create_match(tid, ta, tb), svc.create_match(tid, ta, tc)    # Alpha plays two matches at once
+        await h.cmd(bot.startmatch, HOST, "host", str(m1))
+        await h.cmd(bot.startmatch, HOST, "host", str(m2))
+        assert svc.match(m1)["status"] == svc.match(m2)["status"] == "picking"
+
+        sid = svc.squad_of(ta)[0]["id"]
+        yr = lambda mid: next(y for y, why in svc.year_options(mid, ta, "ipl_batters", "V Kohli") if why is None)  # noqa: E731
+        await h.press(bot.cb_pick_player, ALICE, "alice", f"pk:{m1}:{ta}:{sid}")      # start a pick in match 1,
+        await h.press(bot.cb_pick_player, ALICE, "alice", f"pk:{m2}:{ta}:{sid}")      # then one in match 2,
+        q, _ = await h.press(bot.cb_pick_year, ALICE, "alice", f"py:{m1}:{ta}:{sid}:{yr(m1)}")   # and finish match 1
+        assert "Locked in" in q.edit_message_text.call_args[0][0]                      # no false "co-owner" error
+
+        # stop match 1: its picks go, stale buttons say so
+        assert "Stop match" in await h.cmd(bot.stopmatch, HOST, "host", str(m1))
+        assert "not a host" in await h.cmd(bot.stopmatch, BOB, "bob", str(m1))
+        q, _ = await h.press(bot.cb_confirm_delete, HOST, "host", f"dx:sm:{m1}")
+        assert "stopped and reset" in q.edit_message_text.call_args[0][0]
+        assert svc.match(m1)["status"] == "scheduled" and svc.match(m2)["status"] == "picking"
+        assert any(c == ALICE and "stopped match" in t for c, t in h.sent)
+        _, m = await h.press(bot.cb_pick_year, ALICE, "alice", f"py:{m1}:{ta}:{sid}:{yr(m2)}")
+        assert "isn't taking picks" in m.reply_text.call_args[0][0]
+        assert "isn't finished" in await h.cmd(bot.setresult, HOST, "host", str(m2), str(ta))
+
+        # correct a finished match
+        svc.db.run("UPDATE matches SET status='done', winner_id=?, a_pts=3, b_pts=1, n_rounds=3, dec_round=1 WHERE id=?", ta, m2)
+        assert "corrected" in await h.cmd(bot.setresult, HOST, "host", str(m2), str(tc))
+        assert svc.match(m2)["winner_id"] == tc
+        await h.cmd(bot.setresult, HOST, "host", str(m2), "tie")
+        assert svc.match(m2)["winner_id"] is None
+    asyncio.run(run())

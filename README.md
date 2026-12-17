@@ -167,3 +167,9 @@ permanent from `/mytournamentformats`; others' are kept 7 days unless a tourname
 `/table <id> [stage]` now sends the points table as a picture (green rows are the qualifying places, red = disqualified).
 `/table <id> text` gives the plain-text version. This needs `Pillow`, which is in `requirements.txt`
 (Render installs it automatically on deploy; locally run `pip install -r requirements.txt` once).
+
+## Parallel matches, stopping a match, correcting a result
+
+- A host can `/startmatch` several matches at the same time. Year limits count picks from matches still in progress, so if the same team is in two live matches, what it uses in one counts in the other.
+- `/stopmatch <match id>` calls off a match in progress (asks to confirm): picks are cleared, owners are told, the match goes back to *scheduled* and can be started again.
+- `/setresult <match id> <winning team id | tie>` corrects the winner of a finished tournament match; the points table updates. It is locked once something was built from the result: an earlier stage when the next one has started, a playoff match when later playoff matches exist, or when the tournament is over (the owner can `/deletematch` and replay).

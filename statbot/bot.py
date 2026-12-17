@@ -59,7 +59,9 @@ HELP_HOST = (
     "/linkgroup <id> - run inside a group to post results there\n"
     "/unlinkgroup <id> - stop posting results in this group\n"
     "/fixture <id> - add a match by hand (also for editing generated fixtures) and /deletematch <match id>\n"
-    "/startmatch <match id> - ask both owners for picks\n"
+    "/startmatch <match id> - ask both owners for picks (you can run several matches at once)\n"
+    "/stopmatch <match id> - call off a match in progress; it goes back to scheduled\n"
+    "/setresult <match id> <winning team id | tie> - correct the result of a finished match\n"
     "/unlock <team id> - let a team edit its squad again\n"
     "/removeteam <team id>, /changeowner <team id> @user, /addowner and /removeowner - fix teams "
     "(before a match has started)\n"
@@ -488,6 +490,33 @@ async def startmatch(update, ctx):
 
 
 @handler
+async def stopmatch(update, ctx):
+    s = S(ctx)
+    mid = arg_int(ctx, 0, "/stopmatch <match id>")
+    m = s._managed_match(update.effective_user.id, mid)
+    if m["status"] not in ("picking", "tiebreak_picking"):
+        raise UserError(f"Only a match in progress can be stopped (match {mid} is '{m['status']}').")
+    a, b = s.team(m["team_a"]), s.team(m["team_b"])
+    await update.message.reply_text(
+        f"Stop match {mid} ({a['name']} vs {b['name']})? All picks made so far are thrown away and it goes back to "
+        f"'scheduled'. You can start it again with /startmatch.", reply_markup=_confirm_kb(f"sm:{mid}"))
+
+
+@handler
+async def setresult(update, ctx):
+    s = S(ctx)
+    usage = "/setresult <match id> <winning team id | tie>"
+    mid = arg_int(ctx, 0, usage)
+    if len(ctx.args) < 2:
+        raise UserError("Usage: " + usage)
+    word = ctx.args[1].lower()
+    winner = None if word in ("tie", "tied", "draw") else arg_int(ctx, 1, usage)
+    msgs = s.set_result(update.effective_user.id, mid, winner)
+    await update.message.reply_text("✅ Result corrected.")
+    await broadcast(ctx, s.match(mid)["tournament_id"], msgs)
+
+
+@handler
 async def resendpicks(update, ctx):
     s = S(ctx)
     mid = arg_int(ctx, 0, "/resendpicks <match id>")
@@ -578,7 +607,7 @@ async def cb_pick_player(update, ctx):
     if not any(why is None for _, why in opts):
         raise UserError(f"No season of {entry['player']} can be used right now (year limits).")
     ctx.user_data["yn_player"] = entry["player"]
-    ctx.user_data["pick_at"] = (mid, team_id, need[0], need[1])          # which pick this person is answering
+    ctx.user_data.setdefault("pick_at", {})[(mid, team_id)] = (need[0], need[1])    # the pick this person is answering
     rows = _year_rows(opts, lambda y: f"py:{mid}:{team_id}:{sid}:{y}", lambda y: f"yn:{mid}:{team_id}:{y}")
     rows.append([Btn("⬅️ Back", callback_data=f"pb:{mid}:{team_id}")])
     await q.edit_message_text(f"{entry['player']} - which season?\n\n{s.year_stats_text(mid, team_id, entry['player'], opts)}\n\n"
@@ -637,8 +666,10 @@ async def cb_pick_year(update, ctx):
     _check_pick_owner(s, q.from_user.id, team_id)
     entry = s.db.one("SELECT * FROM squad WHERE id=?", sid)
     need = s.next_need(mid, team_id)
-    at = ctx.user_data.get("pick_at")
-    if not need or (at and at != (mid, team_id, need[0], need[1])):
+    if s.match(mid)["status"] not in ("picking", "tiebreak_picking"):
+        raise UserError("That match isn't taking picks right now (it was stopped, or it has finished).")
+    at = ctx.user_data.get("pick_at", {}).get((mid, team_id))
+    if not need or (at and at != (need[0], need[1])):
         raise UserError("A co-owner already made that pick. Use the newest buttons I sent you.")
     s.record_pick(mid, team_id, sid, year)
     await _after_pick(ctx, q, mid, team_id, f"✅ Locked in: {entry['player']} {year}")
@@ -1414,6 +1445,14 @@ async def cb_confirm_delete(update, ctx):
         await q.edit_message_text(f"🗑 Team '{name}' removed" + (f" with {n} match(es)." if n else "."))
         for o in owners:
             await dm(ctx, o, f"Your team '{name}' was removed from the tournament.")
+    elif kind == "sm":
+        m = s.match(rid)
+        s.stop_match(uid, rid)
+        await q.edit_message_text(f"⏹ Match {rid} stopped and reset. Start it again with /startmatch {rid}.")
+        for team_id in (m["team_a"], m["team_b"]):
+            await dm_owners(ctx, team_id, f"⏹ The host stopped match {rid}. Your picks for it were cleared; "
+                                          f"you'll get new buttons when it is started again.")
+        await broadcast(ctx, m["tournament_id"], [f"⏹ Match {rid} was stopped by the host and will be played again."])
     elif kind == "m":
         s.delete_match(uid, rid)
         await q.edit_message_text(f"🗑 Match {rid} deleted.")
@@ -1986,7 +2025,7 @@ def build_app(token: str, svc: Service) -> Application:
         "newformat": newformat, "myformats": myformats, "match": match_cmd, "cancel": cancel,
         "availableformats": availableformats, "broadcast": announce_cmd, "squaddetails": squaddetails,
         "deletetournament": deletetournament, "removeteam": removeteam, "deletematch": deletematch,
-        "changeowner": changeowner,
+        "changeowner": changeowner, "stopmatch": stopmatch, "setresult": setresult,
         "available_tournament_formats": available_tournament_formats, "tournamentformat": tournamentformat,
         "mytournamentformats": mytournamentformats, "starttournament": starttournament, "advance": advance,
         "promote": promote, "disqualify": disqualify, "reinstate": reinstate, "limits": limits,
