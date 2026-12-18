@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import html
 import io
 import json
 import logging
@@ -31,6 +32,7 @@ HELP_EVERYONE = (
     "👥 Everyone\n\n"
     "/match - in a group: start a friendly match against someone\n"
     "/availableformats - every match format you can use\n"
+    "/statscheck <player name> - a player's season-by-season stats in any format\n"
     "/available_tournament_formats - the ways a tournament can be structured\n"
     "/table <id> [stage] - points table (P W L T, points, deficit, NRR)\n"
     "/matches <id> - fixtures and results\n"
@@ -529,6 +531,22 @@ async def resendpicks(update, ctx):
 
 
 # ---------------------------------------------------------------- picks (DM buttons)
+def _match_tag(s: Service, mid: int) -> str:
+    """'Match 12 · Test Cup · Qualifier 1' (or 'Match 12 · Friendly match'), so people with several matches can tell them apart."""
+    m = s.match(mid)
+    t = s.tournament(m["tournament_id"])
+    if s.is_single(t["id"]):
+        return f"Match {mid} · Friendly match"
+    return f"Match {mid} · {t['name']}" + (f" · {m['label']}" if m["label"] else "")
+
+
+def _vs(s: Service, mid: int, team_id: int) -> str:
+    m = s.match(mid)
+    mine = s.team(team_id)["name"]
+    other = s.team(m["team_b"] if team_id == m["team_a"] else m["team_a"])["name"]
+    return f"{mine} vs {other}"
+
+
 def _prompt_content(s: Service, mid: int, team_id: int):
     """-> (text, keyboard, ok). Step 1 of a pick: choose a squad player."""
     team, m = s.team(team_id), s.match(mid)
@@ -538,7 +556,7 @@ def _prompt_content(s: Service, mid: int, team_id: int):
     si, slot, leg = need
     opp = s.team(m["team_b"] if team_id == m["team_a"] else m["team_a"])
     elig = s.eligible(mid, team_id)
-    head = (f"📩 Match {mid}: {team['name']} vs {opp['name']}\n"
+    head = (f"📩 {_match_tag(s, mid)}\n{team['name']} vs {opp['name']}\n"
             f"Round: {s.stage_round_name(mid, si)}\n"
             f"Pick {slot + 1} of {leg.picks_per_team} · {leg.name}\n\n"
             f"👇 Choose a player from your squad:")
@@ -610,7 +628,8 @@ async def cb_pick_player(update, ctx):
     ctx.user_data.setdefault("pick_at", {})[(mid, team_id)] = (need[0], need[1])    # the pick this person is answering
     rows = _year_rows(opts, lambda y: f"py:{mid}:{team_id}:{sid}:{y}", lambda y: f"yn:{mid}:{team_id}:{y}")
     rows.append([Btn("⬅️ Back", callback_data=f"pb:{mid}:{team_id}")])
-    await q.edit_message_text(f"{entry['player']} - which season?\n\n{s.year_stats_text(mid, team_id, entry['player'], opts)}\n\n"
+    await q.edit_message_text(f"{_match_tag(s, mid)}: {_vs(s, mid, team_id)}\n"
+                              f"{entry['player']} - which season?\n\n{s.year_stats_text(mid, team_id, entry['player'], opts)}\n\n"
                               f"(🚫 = can't be used, tap it to see why)", reply_markup=Kb(rows))
 
 
@@ -658,8 +677,38 @@ async def _after_pick(ctx, q, mid: int, team_id: int, confirm: str) -> None:
     await _post_outcome(ctx, mid, outcome)
 
 
+def _confirm_text(s: Service, mid: int, team_id: int, player: str, year: int) -> str:
+    need = s.next_need(mid, team_id)
+    leg = need[2] if need else None
+    stats = s.year_stats_text(mid, team_id, player, [(year, None)]) if need else ""
+    return (f"{_match_tag(s, mid)}: {_vs(s, mid, team_id)}\n"
+            + (f"Pick {need[1] + 1} of {leg.picks_per_team} · {leg.name}\n\n" if need else "\n")
+            + f"Send {player} {year}?\n{stats}\n\n⚠️ Once sent, it can't be changed.")
+
+
 @handler
 async def cb_pick_year(update, ctx):
+    """A season was tapped: ask 'are you sure?' before anything is locked in."""
+    q, s = update.callback_query, S(ctx)
+    _, mid, team_id, sid, year = q.data.split(":")
+    mid, team_id, sid, year = int(mid), int(team_id), int(sid), int(year)
+    _check_pick_owner(s, q.from_user.id, team_id)
+    entry = s.db.one("SELECT * FROM squad WHERE id=? AND team_id=?", sid, team_id)
+    need = s.next_need(mid, team_id)
+    if s.match(mid)["status"] not in ("picking", "tiebreak_picking"):
+        raise UserError("That match isn't taking picks right now (it was stopped, or it has finished).")
+    if not entry or not need:
+        raise UserError("That menu is out of date.")
+    why = dict(s.year_options(mid, team_id, need[2].dataset, entry["player"])).get(year, "not available")
+    if why:
+        raise UserError(f"🚫 {why}")
+    await q.edit_message_text(_confirm_text(s, mid, team_id, entry["player"], year), reply_markup=Kb([
+        [Btn(f"✅ Yes, send {entry['player']} {year}", callback_data=f"pc:{mid}:{team_id}:{sid}:{year}")],
+        [Btn("⬅️ Choose another season", callback_data=f"pk:{mid}:{team_id}:{sid}")]]))
+
+
+@handler
+async def cb_pick_confirm(update, ctx):
     q, s = update.callback_query, S(ctx)
     _, mid, team_id, sid, year = q.data.split(":")
     mid, team_id, sid, year = int(mid), int(team_id), int(sid), int(year)
@@ -714,7 +763,8 @@ async def squad(update, ctx):
         await _show_menu(update.message, s, ts[0], edit=False)
         return
     await update.message.reply_text("Which team?", reply_markup=Kb(
-        [[Btn(f"{t['name']} (#{t['tournament_id']})", callback_data=f"sq:menu:{t['id']}")] for t in ts]))
+        [[Btn(f"{t['name']} - {s.tournament(t['tournament_id'])['name']} (#{t['tournament_id']})",
+              callback_data=f"sq:menu:{t['id']}")] for t in ts]))
 
 
 def _own_team(s: Service, uid: int, team_id: int):
@@ -814,7 +864,7 @@ async def on_text(update, ctx):
 
 @handler
 async def cancel(update, ctx):
-    for k in ("await", "fb", "sm", "search", "sm_cands", "sm_pending", "nt_name", "tb", "lm"):
+    for k in ("await", "fb", "sm", "search", "sm_cands", "sm_pending", "nt_name", "tb", "lm", "ck"):
         ctx.user_data.pop(k, None)
     await update.message.reply_text("Cancelled whatever I was asking you. (Matches already started are not affected.)")
 
@@ -1824,6 +1874,117 @@ async def tournamentstats(update, ctx):
         await update.effective_message.reply_text(text)
 
 
+# ---------------------------------------------------------------- /statscheck
+STAT_SHORT = {"HS_num": "HS", "MD_num": "MD", "Bowl_Ave": "BAve", "Bowl_SR": "BSR", "Ct_Wk": "CtWk", "Ct_Fi": "CtFi",
+              "DisPerInns": "D/Inn", "0": "Duck", "50+": "50+", "Mdns": "Mdn"}
+
+
+def _fmt_stat(col: str, spec: dict, rec: dict) -> str:
+    v = rec.get("HS") if col == "HS_num" and rec.get("HS") is not None else rec.get(col)
+    if v is None or (isinstance(v, float) and v != v):
+        return "-"
+    if isinstance(v, str):
+        return v
+    dec = spec.get("decimals")
+    return f"{v:.{dec}f}" if dec else f"{v:.0f}"
+
+
+def stat_table_pages(s: Service, dataset: str, player: str, per_page: int = 38) -> list[str]:
+    """Season-by-season stats of a player as monospaced HTML blocks (one per page), with career totals of the counts."""
+    spec = s.stats.registry[dataset]["stats"]
+    cols = list(spec)
+    recs = s.stats.season_rows(dataset, player)
+    header = ["Year"] + [STAT_SHORT.get(c, c) for c in cols]
+    rows = [[str(y)] + [_fmt_stat(c, spec[c], recs[y]) for c in cols] for y in sorted(recs)]
+    total = ["Total"]
+    for c in cols:
+        vals = [recs[y].get("HS_num" if c == "HS_num" else c) for y in recs]
+        vals = [v for v in vals if v is not None and not (isinstance(v, float) and v != v)]
+        if c == "MD_num" or c == "HS_num":
+            total.append(_fmt_stat(c, spec[c], {"HS": None, c: max(vals)}) if vals else "-")
+            if c == "HS_num" and vals:
+                best = max(recs.values(), key=lambda r: (r.get("HS_num") or -1))
+                total[-1] = str(best.get("HS") or f"{max(vals):.0f}")
+        elif spec[c].get("decimals"):
+            total.append("-")                                   # averages and rates can't be added up
+        else:
+            total.append(f"{sum(vals):.0f}" if vals else "-")
+    widths = [max(len(r[i]) for r in [header, total] + rows) for i in range(len(header))]
+    fmt = lambda r: " ".join(x.rjust(w) if i else x.ljust(w) for i, (x, w) in enumerate(zip(r, widths)))   # noqa: E731
+    pages = []
+    for i in range(0, len(rows), per_page):
+        body = [fmt(header)] + [fmt(r) for r in rows[i:i + per_page]]
+        if i + per_page >= len(rows):
+            body += [fmt(total)]
+        pages.append("<pre>" + html.escape("\n".join(body)) + "</pre>")
+    return pages
+
+
+def _ck_state(ctx) -> dict:
+    st = ctx.user_data.get("ck")
+    if not st:
+        raise UserError("That menu expired. Send /statscheck <player name> again.")
+    return st
+
+
+async def _ck_formats(update, ctx, edit: bool):
+    s, st = S(ctx), _ck_state(ctx)
+    ds = s.stats.datasets_with(st["player"])
+    st["ds"] = ds
+    rows, row = [], []
+    for i, d in enumerate(ds):
+        row.append(Btn(s.dataset_label(d).replace(" (per year)", "").replace(" (per season)", ""), callback_data=f"ck:d:{i}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    text = f"📈 {st['player']}\\nWhich format do you want to see?"
+    if edit:
+        await update.callback_query.edit_message_text(text, reply_markup=Kb(rows))
+    else:
+        await update.effective_message.reply_text(text, reply_markup=Kb(rows))
+
+
+@handler
+async def statscheck(update, ctx):
+    s = S(ctx)
+    if not ctx.args:
+        raise UserError("Usage: /statscheck <player name>   e.g. /statscheck kohli")
+    query = " ".join(ctx.args)
+    cands = s.stats.search_any(list(s.stats.frames), query)
+    if not cands:
+        raise UserError("No player found. Try another spelling (the surname alone works).")
+    ctx.user_data["ck"] = {"cands": cands, "player": cands[0] if len(cands) == 1 else None}
+    if len(cands) == 1:
+        await _ck_formats(update, ctx, edit=False)
+        return
+    await update.effective_message.reply_text("Which player?", reply_markup=Kb(
+        [[Btn(c, callback_data=f"ck:p:{i}")] for i, c in enumerate(cands)]))
+
+
+@handler
+async def cb_statscheck(update, ctx):
+    q, s = update.callback_query, S(ctx)
+    st = _ck_state(ctx)
+    parts = q.data.split(":")
+    if parts[1] == "p":
+        st["player"] = st["cands"][int(parts[2])]
+        await _ck_formats(update, ctx, edit=True)
+    elif parts[1] == "m":
+        await _ck_formats(update, ctx, edit=True)
+    elif parts[1] == "d":
+        dataset = st["ds"][int(parts[2])]
+        pages = stat_table_pages(s, dataset, st["player"])
+        head = f"📈 {st['player']} - {s.dataset_label(dataset)}\\n(lower is better for: " + \
+               (", ".join(STAT_SHORT.get(c, c) for c, v in s.stats.registry[dataset]["stats"].items() if v["better"] == "low")
+                or "none") + ")\\n"
+        back = Kb([[Btn("⬅️ Other formats", callback_data="ck:m")]])
+        await q.edit_message_text(head + pages[0], parse_mode="HTML", reply_markup=back if len(pages) == 1 else None)
+        for i, extra in enumerate(pages[1:], 2):
+            await q.message.reply_text(extra, parse_mode="HTML", reply_markup=back if i == len(pages) else None)
+
+
 # ---------------------------------------------------------------- single matches
 async def _open_dm_hint(ctx) -> str:
     uname = getattr(ctx.bot, "username", None)
@@ -1945,7 +2106,7 @@ async def _free_prompt(s: Service, mid: int, team_id: int):
     note = ""
     if t["max_year_match"] and m["status"] == "picking":
         note = f"\nℹ️ A season can be used at most {t['max_year_match']}x per team (batting and bowling count separately)."
-    return (f"📩 Match {mid}: {team['name']} vs {opp['name']}\n"
+    return (f"📩 {_match_tag(s, mid)}\n{team['name']} vs {opp['name']}\n"
             f"Round: {s.stage_round_name(mid, si)}\n"
             f"Pick {slot + 1} of {leg.picks_per_team} · {leg.name}\n\n"
             f"✍️ Type the name of a player ({s.dataset_label(leg.dataset)}), e.g. 'kohli' or 'jasprit bumrah'.{note}")
@@ -1978,7 +2139,8 @@ async def cb_free_player(update, ctx):
     ctx.user_data["yn_player"] = player
     rows = _year_rows(opts, lambda y: f"sy:{y}", lambda y: f"yn:{info['mid']}:{info['team']}:{y}")
     rows.append([Btn("⬅️ Back", callback_data="sb")])
-    await q.edit_message_text(f"{player}: which season?\n\n{s.year_stats_text(info['mid'], info['team'], player, opts)}\n\n"
+    await q.edit_message_text(f"{_match_tag(s, info['mid'])}: {_vs(s, info['mid'], info['team'])}\n"
+                              f"{player}: which season?\n\n{s.year_stats_text(info['mid'], info['team'], player, opts)}\n\n"
                               f"(🚫 = can't be used, tap it to see why)", reply_markup=Kb(rows))
 
 
@@ -1994,18 +2156,37 @@ async def cb_free_back(update, ctx):
 
 @handler
 async def cb_free_year(update, ctx):
+    """A season was tapped in a friendly match: ask 'are you sure?'."""
     q, s = update.callback_query, S(ctx)
-    p = ctx.user_data.pop("sm_pending", None)
+    p = ctx.user_data.get("sm_pending")
     if not p:
         raise UserError("That menu expired. Type the player's name again.")
     _check_pick_owner(s, q.from_user.id, p["team"])
     year = int(q.data.split(":")[1])
+    why = dict(s.free_year_options(p["mid"], p["team"], p["player"])).get(year, "not available")
+    if why:
+        raise UserError(f"🚫 {why}")
+    p["year"] = year
+    cands = (ctx.user_data.get("sm_cands") or {}).get("cands", [])
+    back = f"sp:{cands.index(p['player'])}" if p["player"] in cands else "sb"
+    await q.edit_message_text(_confirm_text(s, p["mid"], p["team"], p["player"], year), reply_markup=Kb([
+        [Btn(f"✅ Yes, send {p['player']} {year}", callback_data="sx")],
+        [Btn("⬅️ Choose another season", callback_data=back)]]))
+
+
+@handler
+async def cb_free_confirm(update, ctx):
+    q, s = update.callback_query, S(ctx)
+    p = ctx.user_data.pop("sm_pending", None)
+    if not p or "year" not in p:
+        raise UserError("That menu expired. Type the player's name again.")
+    _check_pick_owner(s, q.from_user.id, p["team"])
     try:
-        s.record_pick_free(p["mid"], p["team"], p["player"], year)
+        s.record_pick_free(p["mid"], p["team"], p["player"], p["year"])
     except UserError:
         ctx.user_data["sm_pending"] = p
         raise
-    await _after_pick(ctx, q, p["mid"], p["team"], f"✅ Locked in: {p['player']} {year}")
+    await _after_pick(ctx, q, p["mid"], p["team"], f"✅ Locked in: {p['player']} {p['year']}")
 
 
 async def on_error(update, ctx):
@@ -2025,7 +2206,7 @@ def build_app(token: str, svc: Service) -> Application:
         "newformat": newformat, "myformats": myformats, "match": match_cmd, "cancel": cancel,
         "availableformats": availableformats, "broadcast": announce_cmd, "squaddetails": squaddetails,
         "deletetournament": deletetournament, "removeteam": removeteam, "deletematch": deletematch,
-        "changeowner": changeowner, "stopmatch": stopmatch, "setresult": setresult,
+        "changeowner": changeowner, "statscheck": statscheck, "stopmatch": stopmatch, "setresult": setresult,
         "available_tournament_formats": available_tournament_formats, "tournamentformat": tournamentformat,
         "mytournamentformats": mytournamentformats, "starttournament": starttournament, "advance": advance,
         "promote": promote, "disqualify": disqualify, "reinstate": reinstate, "limits": limits,
@@ -2034,10 +2215,10 @@ def build_app(token: str, svc: Service) -> Application:
     for name, fn in cmds.items():
         app.add_handler(CommandHandler(name, fn))
     for pattern, fn in (("^nt:", cb_newtournament), ("^fa:", cb_fixture_a), ("^fb:", cb_fixture_b),
-                        ("^pk:", cb_pick_player), ("^py:", cb_pick_year), ("^pb:", cb_pick_back),
+                        ("^pk:", cb_pick_player), ("^py:", cb_pick_year), ("^pc:", cb_pick_confirm), ("^sx$", cb_free_confirm), ("^pb:", cb_pick_back),
                         ("^sq:", cb_squad), ("^fw:", cb_fw), ("^sm:", cb_sm), ("^sj:", cb_accept),
                         ("^fd:", cb_format_delete), ("^fp:", cb_format_permanent), ("^sc:", cb_cancel_challenge), ("^sp:", cb_free_player), ("^sy:", cb_free_year),
-                        ("^sb$", cb_free_back), ("^yn:", cb_year_blocked), ("^bc:", cb_broadcast), ("^hp:", cb_help), ("^tf:", cb_tf), ("^tb:", cb_tb),
+                        ("^sb$", cb_free_back), ("^yn:", cb_year_blocked), ("^bc:", cb_broadcast), ("^hp:", cb_help), ("^ck:", cb_statscheck), ("^tf:", cb_tf), ("^tb:", cb_tb),
                         ("^tf[dp]:", cb_tformat_manage), ("^lm:", cb_limits), ("^ss:", cb_shapeshift), ("^dx:", cb_confirm_delete)):
         app.add_handler(CallbackQueryHandler(fn, pattern=pattern))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, on_text))

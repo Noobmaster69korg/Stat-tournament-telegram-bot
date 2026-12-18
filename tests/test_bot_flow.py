@@ -91,7 +91,8 @@ class Harness:
         e = svc.eligible(mid, team)[0]
         await self.press(bot.cb_pick_player, uid, un, f"pk:{mid}:{team}:{e['id']}")
         year = svc.allowed_years(mid, team, need[2].dataset, e["player"])[0]
-        await self.press(bot.cb_pick_year, uid, un, f"py:{mid}:{team}:{e['id']}:{year}")
+        await self.press(bot.cb_pick_year, uid, un, f"py:{mid}:{team}:{e['id']}:{year}")     # "are you sure?"
+        await self.press(bot.cb_pick_confirm, uid, un, f"pc:{mid}:{team}:{e['id']}:{year}")  # yes
 
 
 def test_whole_tournament_through_handlers():
@@ -201,6 +202,7 @@ async def _single_match_round(h, svc, mid, names):
             player = h.user_data[uid]["sm_pending"]["player"]
             year = svc.free_allowed_years(mid, team, player)[0]
             await h.press(bot.cb_free_year, uid, un, f"sy:{year}")
+            await h.press(bot.cb_free_confirm, uid, un, "sx")
             moved = True
         if not moved:
             return
@@ -389,14 +391,17 @@ def test_blocked_seasons_are_shown_with_a_reason_and_roles_are_separate():
             return [t for t, _ in _buttons(q)]
 
         await choose("V Kohli")
-        await h.press(bot.cb_free_year, ALICE, "alice", "sy:2026")           # batter 1: Kohli 2026
+        await h.press(bot.cb_free_year, ALICE, "alice", "sy:2026")
+        await h.press(bot.cb_free_confirm, ALICE, "alice", "sx")           # batter 1: Kohli 2026
         labels = await choose("SP Narine")                                    # batter 2: another player, same year is fine
         assert "2026" in labels and not any(l.startswith("🚫") for l in labels)
         await h.press(bot.cb_free_year, ALICE, "alice", "sy:2024")
+        await h.press(bot.cb_free_confirm, ALICE, "alice", "sx")
         # the bowling comparison: Narine 2024 as a BOWLER is a different thing from his batting 2024, so it is open
         labels = await choose("SP Narine")
         assert "2024" in labels and not any(l.startswith("🚫") for l in labels)
         await h.press(bot.cb_free_year, ALICE, "alice", "sy:2024")
+        await h.press(bot.cb_free_confirm, ALICE, "alice", "sx")
         assert svc.next_need(mid, a) is None
 
         # a second match: picking the SAME batter-season twice is the one thing that is blocked
@@ -406,6 +411,7 @@ def test_blocked_seasons_are_shown_with_a_reason_and_roles_are_separate():
         await bot.send_free_prompt(h.ctx(ALICE), mid2, a2)
         await choose("V Kohli")
         await h.press(bot.cb_free_year, ALICE, "alice", "sy:2026")
+        await h.press(bot.cb_free_confirm, ALICE, "alice", "sx")
         labels = await choose("V Kohli")                                      # Kohli again as the 2nd batter
         assert "🚫2026" in labels and "2025" in labels
         _, m = await h.press(bot.cb_year_blocked, ALICE, "alice", f"yn:{mid2}:{a2}:2026")
@@ -817,7 +823,9 @@ def test_stopmatch_setresult_and_parallel_matches_for_one_team():
         yr = lambda mid: next(y for y, why in svc.year_options(mid, ta, "ipl_batters", "V Kohli") if why is None)  # noqa: E731
         await h.press(bot.cb_pick_player, ALICE, "alice", f"pk:{m1}:{ta}:{sid}")      # start a pick in match 1,
         await h.press(bot.cb_pick_player, ALICE, "alice", f"pk:{m2}:{ta}:{sid}")      # then one in match 2,
-        q, _ = await h.press(bot.cb_pick_year, ALICE, "alice", f"py:{m1}:{ta}:{sid}:{yr(m1)}")   # and finish match 1
+        q, _ = await h.press(bot.cb_pick_year, ALICE, "alice", f"py:{m1}:{ta}:{sid}:{yr(m1)}")   # "are you sure?"
+        assert "Send " in q.edit_message_text.call_args[0][0] and "Match %d" % m1 in q.edit_message_text.call_args[0][0]
+        q, _ = await h.press(bot.cb_pick_confirm, ALICE, "alice", f"pc:{m1}:{ta}:{sid}:{yr(m1)}")   # and finish match 1
         assert "Locked in" in q.edit_message_text.call_args[0][0]                      # no false "co-owner" error
 
         # stop match 1: its picks go, stale buttons say so
@@ -854,3 +862,19 @@ def test_table_picture_handles_groups_long_names_dq_and_a_broken_logo(tmp_path, 
                         ("Group B", [row("Beta")], 1)])
     png = tableimg.render_tables(data)
     assert png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 5000
+
+
+def test_statscheck_menu_and_table():
+    async def run():
+        h = Harness()
+        r = await h.cmd(bot.statscheck, ALICE, "alice", "kohli")
+        assert "Which" in r
+        q, _ = await h.press(bot.cb_statscheck, ALICE, "alice", "ck:p:0")
+        assert "format" in q.edit_message_text.call_args[0][0]
+        ds = h.user_data[ALICE]["ck"]["ds"]
+        assert ds
+        q, _ = await h.press(bot.cb_statscheck, ALICE, "alice", "ck:d:0")
+        out = q.edit_message_text.call_args[0][0]
+        assert "<pre>" in out and "Total" in out and "Year" in out
+
+    asyncio.run(run())

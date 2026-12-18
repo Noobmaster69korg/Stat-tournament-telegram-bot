@@ -182,3 +182,8 @@ permanent from `/mytournamentformats`; others' are kept 7 days unless a tourname
 ## Your logo on the table picture
 
 Put a PNG at `assets/logo.png` (transparent background works best) and it appears in the top-left corner of every `/table` picture. Without the file nothing is drawn there. Commit it with the rest (`git add -A`).
+
+## v22
+- Every pick now asks "Send X year? Once sent it can't be changed" with Yes / Choose another season buttons (tournament and friendly matches).
+- Pick prompts, season screens and confirm screens are headed `Match <id> · <tournament> · <stage label>` (or `Friendly match`). The `/squad` team dropdown shows `Team - Tournament (#id)`.
+- `/statscheck <player name>` (everyone): pick the player if several match, pick a format, get season-by-season stats with career totals.
