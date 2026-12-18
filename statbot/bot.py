@@ -32,6 +32,7 @@ HELP_EVERYONE = (
     "👥 Everyone\n\n"
     "/match - in a group: start a friendly match against someone\n"
     "/availableformats - every match format you can use\n"
+    "/ongoing_tournaments - tournaments in progress and their hosts\n"
     "/statscheck <player name> - a player's season-by-season stats in any format\n"
     "/available_tournament_formats - the ways a tournament can be structured\n"
     "/table <id> [stage] - points table (P W L T, points, deficit, NRR)\n"
@@ -300,6 +301,18 @@ async def tournaments(update, ctx):
     await update.message.reply_text("\n".join(
         f"#{t['id']} {t['name']} ({t['format_file'][:-5]}) - {len(s.teams_of(t['id']))} teams, "
         f"{len(s.group_ids(t['id']))} group(s) linked" for t in ts))
+
+
+@handler
+async def ongoing_tournaments(update, ctx):
+    s = S(ctx)
+    rows = s.ongoing_tournaments()
+    if not rows:
+        raise UserError("There are no ongoing tournaments right now.")
+    lines = ["🏆 Ongoing tournaments\n"]
+    for t, hosts in rows:
+        lines.append(f"#{t['id']} {t['name']}\n   Hosts: " + (", ".join(hosts) if hosts else "none yet"))
+    await update.message.reply_text(lines[0] + "\n".join(x + "\n" for x in lines[1:]))
 
 
 @handler
@@ -2199,7 +2212,7 @@ def build_app(token: str, svc: Service) -> Application:
     app.bot_data["svc"] = svc
     cmds = {
         "start": start, "help": help_cmd, "addhost": addhost, "removehost": removehost, "hosts": hosts,
-        "newtournament": newtournament, "tournaments": tournaments, "settings": settings,
+        "newtournament": newtournament, "tournaments": tournaments, "ongoing_tournaments": ongoing_tournaments, "settings": settings,
         "addteam": addteam, "teams": teams, "linkgroup": linkgroup, "unlinkgroup": unlinkgroup,
         "unlock": unlock, "fixture": fixture, "matches": matches, "table": table,
         "startmatch": startmatch, "resendpicks": resendpicks, "squad": squad,

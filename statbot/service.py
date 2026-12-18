@@ -326,6 +326,16 @@ class Service(StageMixin):
         return self.db.all(f"SELECT * FROM tournaments WHERE {not_single} AND id IN "
                            f"(SELECT tournament_id FROM tournament_hosts WHERE user_id=?) ORDER BY id", uid)
 
+    def ongoing_tournaments(self):
+        """[(tournament, [host labels without the owner])] for every real (non-friendly) tournament that isn't finished."""
+        out = []
+        for t in self.db.all("SELECT * FROM tournaments WHERE id NOT IN (SELECT tournament_id FROM challenges) ORDER BY id"):
+            if self.tspec(t) and t["tstage"] >= self.stage_count(t):
+                continue                                     # structured and finished
+            hosts = [self.user_label(h) for h in self.host_ids(t["id"]) if not self.is_owner(h)]
+            out.append((t, hosts))
+        return out
+
     def require_host_of(self, uid: int, tid: int):
         t = self.tournament(tid)
         if not self.is_host_of(uid, tid):

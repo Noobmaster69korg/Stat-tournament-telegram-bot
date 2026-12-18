@@ -878,3 +878,17 @@ def test_statscheck_menu_and_table():
         assert "<pre>" in out and "Total" in out and "Year" in out
 
     asyncio.run(run())
+
+
+def test_ongoing_tournaments_lists_hosts_without_owner():
+    async def run():
+        h = Harness()
+        svc = h.svc
+        for uid, un in ((OWNER, "own"), (HOST, "host")):
+            svc.upsert_user(uid, un, un)
+        tid = svc.create_tournament("Cup", OWNER, "ipl_classic.json")
+        svc.add_tournament_host(tid, HOST)
+        svc.add_tournament_host(tid, OWNER)
+        out = await h.cmd(bot.ongoing_tournaments, BOB, "bob")
+        assert "Cup" in out and "@host" in out and "@own" not in out
+    asyncio.run(run())
