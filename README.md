@@ -36,11 +36,11 @@ tied and the match goes on, its players are either shown right away, or kept hid
 everything else when the match ends (the public message then only says the round ended level). In a format file
 this is `"reveal": "each_round"` (default) or `"reveal": "at_end"`.
 Only round 1 is picked up front; later rounds are picked when they are needed. You name every round yourself.
-Built-ins: `formats/ipl_classic.json`, `formats/ipl_combined.json`. Build your own with `/newformat` (hosts) or
+Built-ins: `formats/ipl_classic.json`, `formats/ipl_combined.json`. Build your own with `/new_format` (hosts) or
 during `/match` (anyone).
 
 **Builder controls**: undo last comparison, discard the round, undo last round, delete any round,
-back on the stats screen, cancel everything. `/myformats` lists your saved formats so you can delete them
+back on the stats screen, cancel everything. `/my_formats` lists your saved formats so you can delete them
 (not while a tournament or live match uses them). The owner sees every format there, built-ins included.
 
 **Year limits** count each team's use of one *player + season + data type*. With a limit of 1, Kohli 2026 as a
@@ -57,14 +57,14 @@ Kohli 2026 as a bowler, are separate and stay open. Blocked seasons stay visible
 
 ## Tournaments and hosts
 1. Everyone opens the bot in DM and presses /start (the bot can only DM people who did this)
-2. Owner: `/newtournament Champions Trophy 4.0` (choose a format) -> note the tournament id
-3. Owner: `/addhost 1 @username` for each host of that tournament (hosts can add co-hosts the same way;
-   `/removehost 1 @username`, `/hosts 1`). Hosts only manage the tournaments they're assigned to.
-4. Host: `/addteam 1 @owner Team Name` for each team
-5. Host: add the bot to the group(s), then run `/linkgroup 1` inside each group
+2. Owner: `/new_tournament Champions Trophy 4.0` (choose a format) -> note the tournament id
+3. Owner: `/add_host 1 @username` for each host of that tournament (hosts can add co-hosts the same way;
+   `/remove_host 1 @username`, `/hosts 1`). Hosts only manage the tournaments they're assigned to.
+4. Host: `/add_team 1 @owner Team Name` for each team
+5. Host: add the bot to the group(s), then run `/link_group 1` inside each group
 6. Team owners: `/squad` in DM -> add players (type a name, tap the player) -> Submit.
    A squad holds PLAYERS: every season of a squad player can be picked later.
-7. Host: `/fixture 1` (buttons) then `/startmatch <match id>`
+7. Host: `/fixture 1` (buttons) then `/start_match <match id>`
 8. Both owners get DM buttons for each comparison: tap a squad player, then tap a season (year limits apply
    to the season). When both finish, the bot posts the match in the groups. A tied round goes to the next
    round (picks via DM again), and so on until a round is decided. `/table 1` shows standings.
@@ -94,7 +94,7 @@ Never run the bot on your laptop and on Render at the same time (Telegram allows
 
 ## Known limits
 - If year limits leave a team with nobody eligible for a round, the bot warns the host
-  (raise a limit with /settings, then /resendpicks).
+  (raise a limit with /settings, then /resend_picks).
 - Two players sharing one Statsguru name in the same year (e.g. Harmeet Singh 2013) are merged.
 
 ## Announcements (`/broadcast`, owner only)
@@ -108,39 +108,39 @@ the number of groups and members, and sends only after you press **Send to every
 
 ## Formats: permanent vs temporary
 
-- Formats built by the **owner** are permanent and shown to everybody in `/availableformats` (built-ins included).
-- Formats built by anyone else are **temporary**: usable by their maker (and visible to the owner), deleted automatically after 7 days unless a tournament or match is using them. They never appear in `/availableformats`.
-- `/myformats` still lists what you can delete.
+- Formats built by the **owner** are permanent and shown to everybody in `/available_formats` (built-ins included).
+- Formats built by anyone else are **temporary**: usable by their maker (and visible to the owner), deleted automatically after 7 days unless a tournament or match is using them. They never appear in `/available_formats`.
+- `/my_formats` still lists what you can delete.
 
 ## Removing things and squad details
 
 Owner commands (hosts can use the team/fixture ones only before a match has started):
 
-- `/deletetournament <id>` deletes a tournament with its teams, squads, matches, hosts and linked groups (asks to confirm).
-- `/removeteam <team id>` removes a team and its matches (team ids are in `/teams <id>`). Also `/changeowner <team id> @user` to give a team to someone else, `/deletematch <match id>` to delete a fixture, `/unlinkgroup`, `/removehost` as before.
-- **Built-in formats** (like IPL Classic) can always be removed with `/myformats`: they are only hidden, tournaments already using them keep working. `/restoreformats` brings them back. A **custom** format used by a tournament can't be deleted until that tournament is deleted (the error names the tournament).
+- `/delete_tournament <id>` deletes a tournament with its teams, squads, matches, hosts and linked groups (asks to confirm).
+- `/remove_team <team id>` removes a team and its matches (team ids are in `/teams <id>`). Also `/change_owner <team id> @user` to give a team to someone else, `/delete_match <match id>` to delete a fixture, `/unlink_group`, `/remove_host` as before.
+- **Built-in formats** (like IPL Classic) can always be removed with `/my_formats`: they are only hidden, tournaments already using them keep working. `/restore_formats` brings them back. A **custom** format used by a tournament can't be deleted until that tournament is deleted (the error names the tournament).
 
-Anyone in a group linked to a tournament can use `/squaddetails <tournament id> <squad name>` to see the squad's players, team owner and the years it has used. Years used up to the tournament limit are struck out. Only finished matches count, so picks are never revealed early. The owner, hosts and team owners can also use it in DM.
+Anyone in a group linked to a tournament can use `/squad_details <tournament id> <squad name>` to see the squad's players, team owner and the years it has used. Years used up to the tournament limit are struck out. Only finished matches count, so picks are never revealed early. The owner, hosts and team owners can also use it in DM.
 
 ## Co-owners and permanent formats
 
-- A team can have several owners. `/addteam <id> @owner @coowner Team Name` or later `/addowner <team id> @user` and `/removeowner <team id> @user` (a team always keeps at least one owner). Every owner can edit and submit the squad and make picks. Each owner gets the pick buttons; the first to answer fills a slot and the other is told to use the newest buttons. `/changeowner` hands the team to one person only.
-- The bot owner can turn any temporary format into a permanent one from `/myformats` (the ⭐ button). The maker is told, and it then shows in `/availableformats` for everyone.
+- A team can have several owners. `/add_team <id> @owner @coowner Team Name` or later `/add_owner <team id> @user` and `/remove_owner <team id> @user` (a team always keeps at least one owner). Every owner can edit and submit the squad and make picks. Each owner gets the pick buttons; the first to answer fills a slot and the other is told to use the newest buttons. `/change_owner` hands the team to one person only.
+- The bot owner can turn any temporary format into a permanent one from `/my_formats` (the ⭐ button). The maker is told, and it then shows in `/available_formats` for everyone.
 
 ## Tournament structures (stages)
 
-`/tournamentformat <id>` (host or owner) chooses how a tournament runs; `/available_tournament_formats` lists them for everyone.
+`/tournament_format <id>` (host or owner) chooses how a tournament runs; `/available_tournament_formats` lists them for everyone.
 Built in: Single or Double Round Robin + IPL Playoffs / Classic KO / Super 3 KO, and the QKT format (Group Stage with 4 groups,
 top 2 of each → "Super 8" round robin → playoffs). **Free fixtures** (the old behaviour: the host creates every match with
 `/fixture`) is the default. Hosts can also **build their own** from stage types (single/double round robin, group stage,
 IPL playoffs, Classic KO, Super 3 KO) and say how many teams qualify after each stage. The owner can make a custom one
-permanent from `/mytournamentformats`; others' are kept 7 days unless a tournament uses them.
+permanent from `/my_tournament_formats`; others' are kept 7 days unless a tournament uses them.
 
-- `/starttournament <id>` creates stage 1 and its fixtures (random order; groups are drawn at random and must be equal).
-  Matches are started with `/startmatch`. When every match of a stage is done the table is posted, the qualifiers are
+- `/start_tournament <id>` creates stage 1 and its fixtures (random order; groups are drawn at random and must be equal).
+  Matches are started with `/start_match`. When every match of a stage is done the table is posted, the qualifiers are
   announced and the next stage's fixtures are created automatically. Playoff matches appear as soon as their teams are known.
   A tied playoff match is replayed. The winner of the last stage (or the Final) is the champion.
-- The host can edit fixtures (`/fixture`, `/deletematch`), `/promote <id> <team id>` a team to the next stage,
+- The host can edit fixtures (`/fixture`, `/delete_match`), `/promote <id> <team id>` a team to the next stage,
   `/disqualify` (and `/reinstate`) a team (its unplayed fixtures are dropped; in playoffs the opponent gets a walkover),
   and `/advance <id>` to end a round-robin stage early.
 - Each stage has its own points table (`/table <id> [stage]`): Played, Won, Lost, Tied, Points, **Deficit** and **NRR**.
@@ -154,9 +154,9 @@ permanent from `/mytournamentformats`; others' are kept 7 days unless a tourname
   (batters, bowlers, all-rounders, keepers... each can have its own number). A limit always means: the same player-year
   in the same category, used by one team. The older `maxyear_match` / `maxyear_tourn` settings still work and are combined with these.
 - `/settings <id> categories single` makes a player-year belong to one category only; a team owner asks the host to
-  allow an exception with `/shapeshift <id> <team name> <player> <year>` (the host gets Allow/Refuse buttons).
-- `/tournamentstats <id> [player]` shows rounds won, lost and tied by every player-year used in the tournament (for fun).
-- `/squaddetails` now also reflects stage and category limits.
+  allow an exception with `/shape_shift <id> <team name> <player> <year>` (the host gets Allow/Refuse buttons).
+- `/tournament_stats <id> [player]` shows rounds won, lost and tied by every player-year used in the tournament (for fun).
+- `/squad_details` now also reflects stage and category limits.
 
 ## Help
 
@@ -170,9 +170,9 @@ permanent from `/mytournamentformats`; others' are kept 7 days unless a tourname
 
 ## Parallel matches, stopping a match, correcting a result
 
-- A host can `/startmatch` several matches at the same time. Year limits count picks from matches still in progress, so if the same team is in two live matches, what it uses in one counts in the other.
-- `/stopmatch <match id>` calls off a match in progress (asks to confirm): picks are cleared, owners are told, the match goes back to *scheduled* and can be started again.
-- `/setresult <match id> <winning team id | tie>` corrects the winner of a finished tournament match; the points table updates. It is locked once something was built from the result: an earlier stage when the next one has started, a playoff match when later playoff matches exist, or when the tournament is over (the owner can `/deletematch` and replay).
+- A host can `/start_match` several matches at the same time. Year limits count picks from matches still in progress, so if the same team is in two live matches, what it uses in one counts in the other.
+- `/stop_match <match id>` calls off a match in progress (asks to confirm): picks are cleared, owners are told, the match goes back to *scheduled* and can be started again.
+- `/set_result <match id> <winning team id | tie>` corrects the winner of a finished tournament match; the points table updates. It is locked once something was built from the result: an earlier stage when the next one has started, a playoff match when later playoff matches exist, or when the tournament is over (the owner can `/delete_match` and replay).
 
 ## Note on strike rates in all-rounder databases
 
@@ -186,8 +186,9 @@ Put a PNG at `assets/logo.png` (transparent background works best) and it appear
 ## v22
 - Every pick now asks "Send X year? Once sent it can't be changed" with Yes / Choose another season buttons (tournament and friendly matches).
 - Pick prompts, season screens and confirm screens are headed `Match <id> · <tournament> · <stage label>` (or `Friendly match`). The `/squad` team dropdown shows `Team - Tournament (#id)`.
-- `/statscheck <player name>` (everyone): pick the player if several match, pick a format, get season-by-season stats with career totals.
+- `/stat_check <player name>` (everyone): pick the player if several match, pick a format, get season-by-season stats with career totals.
 
 ## v23
 - `/ongoing_tournaments` (everyone): unfinished tournaments with their hosts (the owner is not listed).
-- `/setmatchformat <id>` (host or owner): switch the match format of a tournament until its first match starts.
+- `/set_match_format <id>` (host or owner): switch the match format of a tournament until its first match starts.
+- v25: multi-word commands now use underscores (/add_host, /new_tournament ...). Old spellings still work.

@@ -522,7 +522,7 @@ def test_only_owner_formats_are_permanent_and_public(svc):
     assert (theirs, "Alice private (temporary)") in svc.list_formats(U1)     # the maker still sees their own
     assert any(r == theirs for r, _ in svc.list_formats(OWNER))              # the owner can pick it for a tournament
     names = [n for n, _ in svc.available_formats()]
-    assert "Owner cup" in names and "Alice private" not in names             # /availableformats: permanent only
+    assert "Owner cup" in names and "Alice private" not in names             # /available_formats: permanent only
     assert "IPL Classic" in names                                            # built-ins are included
     assert all("Round 1" in d for _, d in svc.available_formats())           # each comes with its description
 
@@ -1094,7 +1094,7 @@ def test_host_can_stop_a_match_in_progress_and_restart_it(svc):
         out = svc.resolve(mid)
     assert svc.match(mid)["status"] == "done"
     with pytest.raises(UserError, match="in progress"):
-        svc.stop_match(HOST, mid)                                             # finished matches use /setresult
+        svc.stop_match(HOST, mid)                                             # finished matches use /set_result
 
 
 def test_host_can_correct_a_result_and_the_table_follows(svc):

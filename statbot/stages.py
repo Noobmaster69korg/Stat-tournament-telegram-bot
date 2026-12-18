@@ -425,7 +425,7 @@ class StageMixin:
         spec = self.tspec(t)
         if not spec:
             raise UserError("This tournament uses free fixtures: create each match with /fixture. "
-                            "Pick a structure with /tournamentformat first if you want automatic fixtures.")
+                            "Pick a structure with /tournament_format first if you want automatic fixtures.")
         if t["tstage"] >= 0:
             raise UserError("The tournament has already started.")
         ids = [tm["id"] for tm in self.teams_of(tid) if not tm["dq"]]
@@ -498,7 +498,7 @@ class StageMixin:
             raise UserError("Playoffs move on by themselves as matches finish. Use /disqualify to remove a team.")
         if self.db.one("SELECT 1 FROM matches WHERE tournament_id=? AND stage=? AND status NOT IN ('scheduled','done')",
                        tid, idx):
-            raise UserError("A match of this stage is in progress. Let it finish (or /deletematch it) first.")
+            raise UserError("A match of this stage is in progress. Let it finish (or /delete_match it) first.")
         if not self.db.one("SELECT 1 FROM matches WHERE tournament_id=? AND stage=? AND status='done'", tid, idx):
             raise UserError("No match of this stage has been played yet.")
         for m in self.db.all("SELECT id FROM matches WHERE tournament_id=? AND stage=? AND status='scheduled'", tid, idx):
@@ -615,7 +615,7 @@ class StageMixin:
                     "AND status='approved'", t["id"], team_id, player, year):
                 role = self.stats.registry[other["dataset"]].get("players", other["dataset"]).lower().rstrip("s")
                 return (f"{player} {year} was already used as a {role}, and here one player-year stays in one category "
-                        f"(a team owner can ask the host with /shapeshift)")
+                        f"(a team owner can ask the host with /shape_shift)")
         return None
 
     def usage_left(self, t, team_id: int, player: str, year: int, dataset: str) -> int | None:
@@ -636,7 +636,7 @@ class StageMixin:
     def parse_shapeshift(self, tid: int, args: list[str]):
         """['Team','Alpha','kohli','2016'] -> (team row, squad player name, year)."""
         if len(args) < 3:
-            raise UserError("Usage: /shapeshift <tournament id> <team name> <player name> <year>")
+            raise UserError("Usage: /shape_shift <tournament id> <team name> <player name> <year>")
         team = None
         for k in range(len(args) - 2, 0, -1):             # the longest team name that matches wins
             want = " ".join(args[:k]).casefold()
@@ -648,12 +648,12 @@ class StageMixin:
             raise UserError("I couldn't find that team name in the tournament. Teams: "
                             + ", ".join(tm["name"] for tm in self.teams_of(tid)))
         if not rest[-1].isdigit():
-            raise UserError("Put the year last, e.g. /shapeshift 1 Alpha kohli 2016")
+            raise UserError("Put the year last, e.g. /shape_shift 1 Alpha kohli 2016")
         year, q = int(rest[-1]), " ".join(rest[:-1]).casefold()
         hits = [e["player"] for e in self.squad_of(team["id"]) if q and q in e["player"].casefold()]
         if len(hits) != 1:
             raise UserError(f"{'No' if not hits else 'Several'} squad players match '{q}'"
-                            + (": " + ", ".join(hits) if hits else ". Check the name in /squaddetails."))
+                            + (": " + ", ".join(hits) if hits else ". Check the name in /squad_details."))
         return team, hits[0], year
 
     def request_shapeshift(self, uid: int, tid: int, args: list[str]) -> tuple[int, str, str]:

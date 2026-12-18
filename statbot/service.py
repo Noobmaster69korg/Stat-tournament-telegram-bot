@@ -259,7 +259,7 @@ class Service(StageMixin):
             if used:
                 ids = ", ".join(f"#{t['id']}" for t in used[:8])
                 raise UserError(f"'{name}' is used by tournament(s) or a match in progress ({ids}), so it can't be "
-                                f"deleted. The owner can remove a tournament with /deletetournament <id> first.")
+                                f"deleted. The owner can remove a tournament with /delete_tournament <id> first.")
             self.db.run("DELETE FROM formats WHERE id=?", int(ref[3:]))
         else:
             # a built-in is only hidden from the lists; tournaments already using it keep working
@@ -267,7 +267,7 @@ class Service(StageMixin):
         return name
 
     def make_format_permanent(self, uid: int, ref: str) -> str:
-        """Owner only: keep a user-made format for good and list it in /availableformats."""
+        """Owner only: keep a user-made format for good and list it in /available_formats."""
         if not self.is_owner(uid):
             raise UserError("Only the owner can make a format permanent.")
         if not ref.startswith("db:"):
@@ -305,7 +305,7 @@ class Service(StageMixin):
     # ---------------- tournaments ----------------
     def create_tournament(self, name: str, creator_id: int, format_ref: str) -> int:
         if not self.is_owner(creator_id):
-            raise UserError("Only the owner creates tournaments (then assigns hosts with /addhost).")
+            raise UserError("Only the owner creates tournaments (then assigns hosts with /add_host).")
         fmt = self.format_by_ref(format_ref)
         d = fmt.defaults
         return self.db.run(
@@ -363,7 +363,7 @@ class Service(StageMixin):
         if key == "categories":
             if value.lower() not in ("free", "single"):
                 raise UserError("categories must be 'free' (a player-year can be used in any category) or "
-                                "'single' (one category per player-year, /shapeshift asks the host to allow more).")
+                                "'single' (one category per player-year, /shape_shift asks the host to allow more).")
             self.db.run("UPDATE tournaments SET categories=? WHERE id=?", value.lower(), tid)
             return
         if key not in SETTINGS:
@@ -431,7 +431,7 @@ class Service(StageMixin):
         if who not in owners:
             raise UserError("That person doesn't own the team.")
         if len(owners) == 1:
-            raise UserError("A team needs at least one owner. Add the new owner first, or use /removeteam.")
+            raise UserError("A team needs at least one owner. Add the new owner first, or use /remove_team.")
         self.db.run("DELETE FROM team_owners WHERE team_id=? AND user_id=?", team_id, who)
         if tm["owner_id"] == who:                 # the main owner left: the next one takes over
             self.db.run("UPDATE teams SET owner_id=? WHERE id=?", [u for u in owners if u != who][0], team_id)
@@ -738,7 +738,7 @@ class Service(StageMixin):
         m = self._managed_match(uid, mid)
         if m["status"] not in ("picking", "tiebreak_picking"):
             raise UserError(f"Only a match in progress can be stopped (match {mid} is '{m['status']}'). "
-                            f"To change a finished match use /setresult, to remove one use /deletematch.")
+                            f"To change a finished match use /set_result, to remove one use /delete_match.")
         self.db.run("DELETE FROM picks WHERE match_id=?", mid)
         self.db.run("DELETE FROM held_messages WHERE match_id=?", mid)
         self.db.run("DELETE FROM round_results WHERE match_id=?", mid)
@@ -757,14 +757,14 @@ class Service(StageMixin):
         if spec:
             if t["tstage"] >= len(spec["stages"]):
                 raise UserError("The tournament is already over, so its results are locked. "
-                                "The owner can still /deletematch and replay it.")
+                                "The owner can still /delete_match and replay it.")
             if m["stage"] < t["tstage"]:
                 raise UserError(f"Stage {m['stage'] + 1} is already over and the next stage was built from it. "
                                 f"The result is locked.")
             if spec["stages"][m["stage"]]["type"] in PLAYOFF_SIZE and self.db.one(
                     "SELECT 1 FROM matches WHERE tournament_id=? AND stage=? AND id>?", t["id"], m["stage"], mid):
                 raise UserError("Later playoff matches were created from this result. Delete them first with "
-                                "/deletematch (latest first), then change the result.")
+                                "/delete_match (latest first), then change the result.")
         a, b = self.team(m["team_a"]), self.team(m["team_b"])
         if winner is None:
             text = f"Match TIED between {a['name']} and {b['name']} (result set by the host)."

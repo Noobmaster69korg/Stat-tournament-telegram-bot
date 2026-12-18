@@ -31,58 +31,58 @@ HELP_MENU = "🏏 Stat Tournament Bot - what do you want help with?"
 HELP_EVERYONE = (
     "👥 Everyone\n\n"
     "/match - in a group: start a friendly match against someone\n"
-    "/availableformats - every match format you can use\n"
+    "/available_formats - every match format you can use\n"
     "/ongoing_tournaments - tournaments in progress and their hosts\n"
-    "/statscheck <player name> - a player's season-by-season stats in any format\n"
+    "/stat_check <player name> - a player's season-by-season stats in any format\n"
     "/available_tournament_formats - the ways a tournament can be structured\n"
     "/table <id> [stage] - points table (P W L T, points, deficit, NRR)\n"
     "/matches <id> - fixtures and results\n"
-    "/squaddetails <id> <squad name> - in a tournament's group: a squad's players, used years and owners\n"
-    "/tournamentstats <id> [player] - rounds won and lost by each player-year (just for fun)\n"
+    "/squad_details <id> <squad name> - in a tournament's group: a squad's players, used years and owners\n"
+    "/tournament_stats <id> [player] - rounds won and lost by each player-year (just for fun)\n"
     "/cancel - stop whatever setup I'm asking you about"
 )
 HELP_TEAMOWNER = (
     "📋 Owners (team owners, in my DM)\n\n"
     "/squad - build and submit your squad\n"
-    "/shapeshift <id> <team name> <player> <year> - ask the host to let one player-year be used in more than one "
+    "/shape_shift <id> <team name> <player> <year> - ask the host to let one player-year be used in more than one "
     "category (only in tournaments where a player-year stays in one category)\n"
     "When your match starts, I DM you buttons to choose players. A team can have several owners; any of them can pick."
 )
 HELP_HOST = (
     "🎙 Hosts (of the tournaments you're assigned to)\n\n"
     "/tournaments - your tournaments\n"
-    "/tournamentformat <id> - choose or build how the tournament is structured (stages)\n"
-    "/mytournamentformats - delete your own structures\n"
-    "/starttournament <id> - create the first stage and its fixtures\n"
+    "/tournament_format <id> - choose or build how the tournament is structured (stages)\n"
+    "/my_tournament_formats - delete your own structures\n"
+    "/start_tournament <id> - create the first stage and its fixtures\n"
     "/advance <id> - end the current round-robin stage now and move on\n"
     "/promote <id> <team id> - make sure a team goes to the next stage\n"
     "/disqualify <id> <team id> (and /reinstate) - remove a team from the tournament\n"
-    "/addteam <id> @owner [@coowner ...] Team Name\n"
+    "/add_team <id> @owner [@coowner ...] Team Name\n"
     "/teams <id> - teams, squads, team ids\n"
-    "/linkgroup <id> - run inside a group to post results there\n"
-    "/unlinkgroup <id> - stop posting results in this group\n"
-    "/fixture <id> - add a match by hand (also for editing generated fixtures) and /deletematch <match id>\n"
-    "/startmatch <match id> - ask both owners for picks (you can run several matches at once)\n"
-    "/stopmatch <match id> - call off a match in progress; it goes back to scheduled\n"
-    "/setresult <match id> <winning team id | tie> - correct the result of a finished match\n"
+    "/link_group <id> - run inside a group to post results there\n"
+    "/unlink_group <id> - stop posting results in this group\n"
+    "/fixture <id> - add a match by hand (also for editing generated fixtures) and /delete_match <match id>\n"
+    "/start_match <match id> - ask both owners for picks (you can run several matches at once)\n"
+    "/stop_match <match id> - call off a match in progress; it goes back to scheduled\n"
+    "/set_result <match id> <winning team id | tie> - correct the result of a finished match\n"
     "/unlock <team id> - let a team edit its squad again\n"
-    "/removeteam <team id>, /changeowner <team id> @user, /addowner and /removeowner - fix teams "
+    "/remove_team <team id>, /change_owner <team id> @user, /add_owner and /remove_owner - fix teams "
     "(before a match has started)\n"
-    "/setmatchformat <id> - change the match format (rounds, categories) until the first match starts\n"
+    "/set_match_format <id> - change the match format (rounds, categories) until the first match starts\n"
     "/settings <id> - year limits, squad size, points, ranking priority, categories\n"
     "/limits <id> - limits per stage and per category\n"
-    "/addhost <id> @user - add a co-host (also /removehost, /hosts)\n"
-    "/newformat - build a match format with buttons\n"
-    "/myformats - see or delete your formats"
+    "/add_host <id> @user - add a co-host (also /remove_host, /hosts)\n"
+    "/new_format - build a match format with buttons\n"
+    "/my_formats - see or delete your formats"
 )
 HELP_OWNER = (
     "👑 Owner\n\n"
-    "/newtournament <name> - create a tournament, then assign hosts with /addhost <id> @user\n"
-    "/deletetournament <id> - delete a tournament with everything in it\n"
-    "/removeteam, /changeowner, /addowner, /removeowner, /deletematch - the owner may do these at any time\n"
-    "/myformats - delete any format (built-ins too) or make a temporary one permanent with ⭐\n"
-    "/mytournamentformats - same for tournament structures\n"
-    "/restoreformats - bring back built-in formats you removed\n"
+    "/new_tournament <name> - create a tournament, then assign hosts with /add_host <id> @user\n"
+    "/delete_tournament <id> - delete a tournament with everything in it\n"
+    "/remove_team, /change_owner, /add_owner, /remove_owner, /delete_match - the owner may do these at any time\n"
+    "/my_formats - delete any format (built-ins too) or make a temporary one permanent with ⭐\n"
+    "/my_tournament_formats - same for tournament structures\n"
+    "/restore_formats - bring back built-in formats you removed\n"
     "/broadcast <text> - send an announcement to every group and member (pinned in groups)\n"
     "You can do everything a host can, in every tournament."
 )
@@ -219,7 +219,7 @@ async def _target_user(update, ctx, arg_index: int):
 @handler
 async def addhost(update, ctx):
     s = S(ctx)
-    tid = arg_int(ctx, 0, "/addhost <tournament id> @username")
+    tid = arg_int(ctx, 0, "/add_host <tournament id> @username")
     s.require_host_of(update.effective_user.id, tid)
     uid = await _target_user(update, ctx, 1)
     s.add_tournament_host(tid, uid)
@@ -231,7 +231,7 @@ async def addhost(update, ctx):
 @handler
 async def removehost(update, ctx):
     s = S(ctx)
-    tid = arg_int(ctx, 0, "/removehost <tournament id> @username")
+    tid = arg_int(ctx, 0, "/remove_host <tournament id> @username")
     s.require_host_of(update.effective_user.id, tid)
     uid = await _target_user(update, ctx, 1)
     s.remove_tournament_host(tid, uid)
@@ -256,13 +256,13 @@ async def newtournament(update, ctx):
         raise UserError("Only the owner creates tournaments. The owner then assigns hosts to each one.")
     name = " ".join(ctx.args).strip()
     if not name:
-        raise UserError("Usage: /newtournament Champions Trophy 4.0")
+        raise UserError("Usage: /new_tournament Champions Trophy 4.0")
     fmts = s.list_formats(uid)
     if len(fmts) == 1:
         await _make_tournament(update.message, s, name, uid, fmts[0][0])
         return
     ctx.user_data["nt_name"] = name
-    await update.message.reply_text("Choose a format (⭐ = one you built with /newformat):", reply_markup=Kb(
+    await update.message.reply_text("Choose a format (⭐ = one you built with /new_format):", reply_markup=Kb(
         [[Btn(label, callback_data=f"nt:{i}")] for i, (_ref, label) in enumerate(fmts)]))
 
 
@@ -275,12 +275,12 @@ async def _make_tournament(msg, s: Service, name, uid, fmt_ref):
         f"Format: {fmt.name}\n{s.describe_format(fmt)}\n"
         f"Year limit per match: {t['max_year_match'] or 'none'}, per tournament: {t['max_year_tourn'] or 'none'} | "
         f"squad size: {t['squad_size']}\n\n"
-        f"Next:\n0. /tournamentformat {tid}  (optional: round robins, groups and playoffs with automatic fixtures; "
+        f"Next:\n0. /tournament_format {tid}  (optional: round robins, groups and playoffs with automatic fixtures; "
         f"otherwise you create every match with /fixture)\n"
-        f"1. /addhost {tid} @host  (one or more hosts run it day to day)\n"
-        f"2. /addteam {tid} @owner Team Name  (for each team)\n"
-        f"3. Add me to your group(s) and run /linkgroup {tid} inside each one\n"
-        f"4. Team owners submit squads with /squad\n5. /starttournament {tid} (or /fixture {tid}) then /startmatch <match id>")
+        f"1. /add_host {tid} @host  (one or more hosts run it day to day)\n"
+        f"2. /add_team {tid} @owner Team Name  (for each team)\n"
+        f"3. Add me to your group(s) and run /link_group {tid} inside each one\n"
+        f"4. Team owners submit squads with /squad\n5. /start_tournament {tid} (or /fixture {tid}) then /start_match <match id>")
 
 
 @handler
@@ -288,7 +288,7 @@ async def cb_newtournament(update, ctx):
     q, s = update.callback_query, S(ctx)
     name = ctx.user_data.pop("nt_name", None)
     if not name:
-        raise UserError("That menu expired. Send /newtournament again.")
+        raise UserError("That menu expired. Send /new_tournament again.")
     fmts = s.list_formats(q.from_user.id)
     await _make_tournament(q.message, s, name, q.from_user.id, fmts[int(q.data.split(":")[1])][0])
 
@@ -307,7 +307,7 @@ async def tournaments(update, ctx):
 @handler
 async def setmatchformat(update, ctx):
     s, uid = S(ctx), update.effective_user.id
-    tid = arg_int(ctx, 0, "/setmatchformat <tournament id>")
+    tid = arg_int(ctx, 0, "/set_match_format <tournament id>")
     t = s.require_host_of(uid, tid)
     if s.is_single(tid):
         raise UserError("A friendly match keeps the format it was created with.")
@@ -326,7 +326,7 @@ async def cb_setmatchformat(update, ctx):
     _, tid, i = q.data.split(":")
     fmts = s.list_formats(q.from_user.id)
     if int(i) >= len(fmts):
-        raise UserError("That menu is out of date. Send /setmatchformat again.")
+        raise UserError("That menu is out of date. Send /set_match_format again.")
     name = s.set_match_format(q.from_user.id, int(tid), fmts[int(i)][0])
     await q.edit_message_text(f"✅ Match format of #{tid} is now: {name}\n{s.describe_format(s.format_by_ref(fmts[int(i)][0]))}")
 
@@ -358,7 +358,7 @@ async def settings(update, ctx):
         f"squad_size = {t['squad_size']}\nwin_pts = {t['win_pts']}\ntie_pts = {t['tie_pts']}  (a loss is 0)\n"
         f"priority = {t['priority']}  (how the table is ranked: pts, deficit, nrr in your order)\n"
         f"categories = {t['categories']}  (free = a player-year can be used in any category; "
-        f"single = one category only, see /shapeshift)\n\n"
+        f"single = one category only, see /shape_shift)\n\n"
         f"Change with e.g. /settings {tid} maxyear_match 2   (0 = no limit)\n"
         f"Limits per stage or category: /limits {tid}")
 
@@ -366,7 +366,7 @@ async def settings(update, ctx):
 @handler
 async def addteam(update, ctx):
     s, uid = S(ctx), update.effective_user.id
-    usage = "/addteam <tournament id> @owner [@coowner ...] Team Name"
+    usage = "/add_team <tournament id> @owner [@coowner ...] Team Name"
     tid = arg_int(ctx, 0, usage)
     s.require_host_of(uid, tid)
     if len(ctx.args) < 3:
@@ -406,7 +406,7 @@ async def linkgroup(update, ctx):
     s, uid, chat = S(ctx), update.effective_user.id, update.effective_chat
     if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         raise UserError("Run this command inside the group you want results sent to.")
-    tid = arg_int(ctx, 0, "/linkgroup <tournament id>")
+    tid = arg_int(ctx, 0, "/link_group <tournament id>")
     s.require_host_of(uid, tid)
     s.link_group(tid, chat.id, chat.title or "")
     await update.message.reply_text(f"✅ This group will now receive results for '{s.tournament(tid)['name']}'.")
@@ -415,7 +415,7 @@ async def linkgroup(update, ctx):
 @handler
 async def unlinkgroup(update, ctx):
     s, uid, chat = S(ctx), update.effective_user.id, update.effective_chat
-    tid = arg_int(ctx, 0, "/unlinkgroup <tournament id>")
+    tid = arg_int(ctx, 0, "/unlink_group <tournament id>")
     s.require_host_of(uid, tid)
     s.unlink_group(tid, chat.id)
     await update.message.reply_text("Done. This group won't get that tournament's results anymore.")
@@ -460,7 +460,7 @@ async def cb_fixture_b(update, ctx):
     s.require_host_of(q.from_user.id, int(tid))
     mid = s.create_match(int(tid), int(a), int(b))
     await q.edit_message_text(f"✅ Match {mid}: {s.team(int(a))['name']} vs {s.team(int(b))['name']}\n"
-                              f"Start it with /startmatch {mid}")
+                              f"Start it with /start_match {mid}")
 
 
 @handler
@@ -513,7 +513,7 @@ async def table(update, ctx):
 @handler
 async def startmatch(update, ctx):
     s = S(ctx)
-    mid = arg_int(ctx, 0, "/startmatch <match id>")
+    mid = arg_int(ctx, 0, "/start_match <match id>")
     m = s.match(mid)
     s.require_host_of(update.effective_user.id, m["tournament_id"])
     s.start_match(mid)
@@ -525,7 +525,7 @@ async def startmatch(update, ctx):
     msg = f"▶️ Match {mid} started. Both owners have been sent their pick buttons."
     if failed:
         msg = (f"▶️ Match {mid} started, but I couldn't DM {', '.join(failed)}. "
-               f"They need to open my DM and press /start, then you can send /resendpicks {mid}.")
+               f"They need to open my DM and press /start, then you can send /resend_picks {mid}.")
     await update.message.reply_text(msg)
     await broadcast(ctx, m["tournament_id"], [
         f"🏏 {s.tournament(m['tournament_id'])['name']} - Match {mid}: {a['name']} vs {b['name']}\n"
@@ -535,20 +535,20 @@ async def startmatch(update, ctx):
 @handler
 async def stopmatch(update, ctx):
     s = S(ctx)
-    mid = arg_int(ctx, 0, "/stopmatch <match id>")
+    mid = arg_int(ctx, 0, "/stop_match <match id>")
     m = s._managed_match(update.effective_user.id, mid)
     if m["status"] not in ("picking", "tiebreak_picking"):
         raise UserError(f"Only a match in progress can be stopped (match {mid} is '{m['status']}').")
     a, b = s.team(m["team_a"]), s.team(m["team_b"])
     await update.message.reply_text(
         f"Stop match {mid} ({a['name']} vs {b['name']})? All picks made so far are thrown away and it goes back to "
-        f"'scheduled'. You can start it again with /startmatch.", reply_markup=_confirm_kb(f"sm:{mid}"))
+        f"'scheduled'. You can start it again with /start_match.", reply_markup=_confirm_kb(f"sm:{mid}"))
 
 
 @handler
 async def setresult(update, ctx):
     s = S(ctx)
-    usage = "/setresult <match id> <winning team id | tie>"
+    usage = "/set_result <match id> <winning team id | tie>"
     mid = arg_int(ctx, 0, usage)
     if len(ctx.args) < 2:
         raise UserError("Usage: " + usage)
@@ -562,7 +562,7 @@ async def setresult(update, ctx):
 @handler
 async def resendpicks(update, ctx):
     s = S(ctx)
-    mid = arg_int(ctx, 0, "/resendpicks <match id>")
+    mid = arg_int(ctx, 0, "/resend_picks <match id>")
     m = s.match(mid)
     s.require_host_of(update.effective_user.id, m["tournament_id"])
     for t in (m["team_a"], m["team_b"]):
@@ -617,7 +617,7 @@ async def send_pick_prompt(ctx, mid: int, team_id: int) -> bool:
         for h in s.notify_ids(t["id"]):
             await dm(ctx, h, f"⚠️ {team['name']} has no eligible players left for '{need[2].name}' in match {mid} "
                              f"(year limits). You may need to raise a limit with /settings {t['id']}, "
-                             f"then /resendpicks {mid}.")
+                             f"then /resend_picks {mid}.")
     return await dm_owners(ctx, team_id, text, reply_markup=kb)
 
 
@@ -799,7 +799,7 @@ async def squad(update, ctx):
         raise UserError("Please use /squad in a private chat with me.")
     ts = s.teams_owned_by(uid)
     if not ts:
-        raise UserError("You don't own a team yet. A host needs to add you with /addteam.")
+        raise UserError("You don't own a team yet. A host needs to add you with /add_team.")
     if len(ts) == 1:
         await _show_menu(update.message, s, ts[0], edit=False)
         return
@@ -931,16 +931,16 @@ async def fw_start(update, ctx, purpose: str) -> None:
 async def newformat(update, ctx):
     s, uid = S(ctx), update.effective_user.id
     if not s.is_host(uid):
-        raise UserError("Only owners and hosts can use /newformat. (Anyone can build a format during /match.)")
+        raise UserError("Only owners and hosts can use /new_format. (Anyone can build a format during /match.)")
     if update.effective_chat.type != ChatType.PRIVATE:
-        raise UserError("Please use /newformat in a private chat with me.")
+        raise UserError("Please use /new_format in a private chat with me.")
     await fw_start(update, ctx, "host")
 
 
 def _fb(ctx) -> dict:
     fb = ctx.user_data.get("fb")
     if not fb:
-        raise UserError("That setup expired. Start again with /newformat or /match.")
+        raise UserError("That setup expired. Start again with /new_format or /match.")
     return fb
 
 
@@ -1077,7 +1077,7 @@ async def myformats(update, ctx):
     s = S(ctx)
     fs = s.my_formats(update.effective_user.id)
     if not fs:
-        raise UserError("You haven't built any formats yet. Hosts can use /newformat; anyone can build one during /match.")
+        raise UserError("You haven't built any formats yet. Hosts can use /new_format; anyone can build one during /match.")
     rows = []
     for ref, label in fs:
         rows.append([Btn(f"🗑 {label}", callback_data=f"fd:{ref}")])
@@ -1095,7 +1095,7 @@ async def cb_format_permanent(update, ctx):
     ref = q.data.split(":", 1)[1]
     r = s.db.one("SELECT owner_id FROM formats WHERE id=?", int(ref[3:])) if ref.startswith("db:") else None
     name = s.make_format_permanent(q.from_user.id, ref)
-    await q.edit_message_text(f"⭐ '{name}' is now permanent and shows in /availableformats.")
+    await q.edit_message_text(f"⭐ '{name}' is now permanent and shows in /available_formats.")
     if r and r["owner_id"] != q.from_user.id:
         await dm(ctx, r["owner_id"], f"⭐ The owner made your format '{name}' permanent. Everyone can now see it.")
 
@@ -1211,7 +1211,7 @@ async def cb_fw(update, ctx):
 
 def _keep_note(s: Service, uid: int) -> str:
     if s.is_owner(uid):
-        return "\n\n⭐ Saved permanently. Everyone can see it with /availableformats."
+        return "\n\n⭐ Saved permanently. Everyone can see it with /available_formats."
     return ("\n\nℹ️ Only the owner's formats are kept permanently. This one stays for 7 days unless a "
             "tournament or match uses it.")
 
@@ -1231,7 +1231,7 @@ async def _save_format_from_builder(update, ctx, reveal: str) -> None:
     else:
         await q.edit_message_text(
             f"✅ Format '{spec['name']}' saved:\n{s.describe_format(s.format_by_ref(ref))}\n\n"
-            f"The owner can now use it with /newtournament. "
+            f"The owner can now use it with /new_tournament. "
             f"Tournament settings like squad size and the year limits can be changed with /settings."
             + _keep_note(s, q.from_user.id))
 
@@ -1415,7 +1415,7 @@ async def _reply_chunks(msg, text: str) -> None:
 @handler
 async def squaddetails(update, ctx):
     s, chat, uid = S(ctx), update.effective_chat, update.effective_user.id
-    usage = "/squaddetails <tournament id> <squad name>"
+    usage = "/squad_details <tournament id> <squad name>"
     tid = arg_int(ctx, 0, usage)
     if len(ctx.args) < 2:
         raise UserError("Usage: " + usage)
@@ -1424,7 +1424,7 @@ async def squaddetails(update, ctx):
         raise UserError("Friendly matches have no squads.")
     if not s.can_see_squad(uid, chat.id, chat.type in GROUP_TYPES, tid):
         raise UserError("Squads can be viewed from a group linked to that tournament "
-                        "(the host links one with /linkgroup).")
+                        "(the host links one with /link_group).")
     tm = s.find_team_by_name(tid, " ".join(ctx.args[1:]))
     await _reply_chunks(update.effective_message, squad_details_text(s, t, tm))
 
@@ -1439,7 +1439,7 @@ async def deletetournament(update, ctx):
     s, uid = S(ctx), update.effective_user.id
     if not s.is_owner(uid):
         raise UserError("Only the owner can delete a tournament.")
-    tid = arg_int(ctx, 0, "/deletetournament <tournament id>")
+    tid = arg_int(ctx, 0, "/delete_tournament <tournament id>")
     t = s.tournament(tid)
     if s.is_single(tid):
         raise UserError("That is a friendly match, not a tournament.")
@@ -1452,7 +1452,7 @@ async def deletetournament(update, ctx):
 @handler
 async def removeteam(update, ctx):
     s, uid = S(ctx), update.effective_user.id
-    tm = s.team(arg_int(ctx, 0, "/removeteam <team id>   (ids are in /teams <tournament id>)"))
+    tm = s.team(arg_int(ctx, 0, "/remove_team <team id>   (ids are in /teams <tournament id>)"))
     if not s.is_owner(uid):
         s.require_host_of(uid, tm["tournament_id"])
     n = len(s._team_matches(tm["id"]))
@@ -1466,7 +1466,7 @@ async def removeteam(update, ctx):
 @handler
 async def deletematch(update, ctx):
     s, uid = S(ctx), update.effective_user.id
-    m = s.match(arg_int(ctx, 0, "/deletematch <match id>"))
+    m = s.match(arg_int(ctx, 0, "/delete_match <match id>"))
     if not s.is_owner(uid):
         s.require_host_of(uid, m["tournament_id"])
     a, b = s.team(m["team_a"]), s.team(m["team_b"])
@@ -1478,7 +1478,7 @@ async def deletematch(update, ctx):
 @handler
 async def changeowner(update, ctx):
     s, uid = S(ctx), update.effective_user.id
-    tm = s.team(arg_int(ctx, 0, "/changeowner <team id> @newowner"))
+    tm = s.team(arg_int(ctx, 0, "/change_owner <team id> @newowner"))
     new = await _target_user(update, ctx, 1)
     before = s.owners_of(tm["id"])
     s.set_team_owner(uid, tm["id"], new)
@@ -1493,7 +1493,7 @@ async def changeowner(update, ctx):
 @handler
 async def addowner(update, ctx):
     s, uid = S(ctx), update.effective_user.id
-    tm = s.team(arg_int(ctx, 0, "/addowner <team id> @user"))
+    tm = s.team(arg_int(ctx, 0, "/add_owner <team id> @user"))
     new = await _target_user(update, ctx, 1)
     s.add_team_owner(uid, tm["id"], new)
     await update.message.reply_text(f"✅ {s.user_label(new)} is now a co-owner of '{tm['name']}'. "
@@ -1504,7 +1504,7 @@ async def addowner(update, ctx):
 @handler
 async def removeowner(update, ctx):
     s, uid = S(ctx), update.effective_user.id
-    tm = s.team(arg_int(ctx, 0, "/removeowner <team id> @user"))
+    tm = s.team(arg_int(ctx, 0, "/remove_owner <team id> @user"))
     who = await _target_user(update, ctx, 1)
     s.remove_team_owner(uid, tm["id"], who)
     await update.message.reply_text(f"✅ {s.user_label(who)} no longer owns '{tm['name']}'. "
@@ -1539,7 +1539,7 @@ async def cb_confirm_delete(update, ctx):
     elif kind == "sm":
         m = s.match(rid)
         s.stop_match(uid, rid)
-        await q.edit_message_text(f"⏹ Match {rid} stopped and reset. Start it again with /startmatch {rid}.")
+        await q.edit_message_text(f"⏹ Match {rid} stopped and reset. Start it again with /start_match {rid}.")
         for team_id in (m["team_a"], m["team_b"]):
             await dm_owners(ctx, team_id, f"⏹ The host stopped match {rid}. Your picks for it were cleared; "
                                           f"you'll get new buttons when it is started again.")
@@ -1554,7 +1554,7 @@ async def cb_confirm_delete(update, ctx):
 async def available_tournament_formats(update, ctx):
     s = S(ctx)
     items = s.public_tformats()
-    head = ("🗂 Tournament formats (hosts choose one with /tournamentformat <id>)\n\n"
+    head = ("🗂 Tournament formats (hosts choose one with /tournament_format <id>)\n\n"
             "• Free fixtures - the host creates every match by hand\n\n")
     blocks = [f"🏆 {spec['name']}\n{s.describe_tformat(spec)}\n" for _ref, spec in items]
     for text in chunk_text(head, blocks):
@@ -1575,7 +1575,7 @@ def chunk_text(head: str, blocks: list[str], limit: int = 3800) -> list[str]:
 @handler
 async def tournamentformat(update, ctx):
     s, uid = S(ctx), update.effective_user.id
-    tid = arg_int(ctx, 0, "/tournamentformat <tournament id>")
+    tid = arg_int(ctx, 0, "/tournament_format <tournament id>")
     t = s.require_host_of(uid, tid)
     spec = s.tspec(t)
     cur = (f"Current structure: {spec['name']}\n{s.describe_tformat(spec)}" if spec
@@ -1591,7 +1591,7 @@ async def tournamentformat(update, ctx):
 def _tb_state(ctx) -> dict:
     st = ctx.user_data.get("tb")
     if not st:
-        raise UserError("That menu expired. Send /tournamentformat <id> again.")
+        raise UserError("That menu expired. Send /tournament_format <id> again.")
     return st
 
 
@@ -1695,7 +1695,7 @@ async def tb_got_name(update, ctx, text: str):
     msg = f"✅ '{spec['name']}' saved. {note}"
     if st.get("tid"):
         s.set_tformat(uid, st["tid"], ref)
-        msg += f"\nIt is now the structure of tournament #{st['tid']}. Start it with /starttournament {st['tid']}."
+        msg += f"\nIt is now the structure of tournament #{st['tid']}. Start it with /start_tournament {st['tid']}."
     await update.message.reply_text(msg)
 
 
@@ -1717,12 +1717,12 @@ async def cb_tf(update, ctx):
     opts = ctx.user_data.get("tf_opts") or []
     ref = "" if i < 0 else opts[i] if i < len(opts) else None
     if ref is None:
-        raise UserError("That menu expired. Send /tournamentformat again.")
+        raise UserError("That menu expired. Send /tournament_format again.")
     name = s.set_tformat(uid, tid, ref)
     spec = s.tformat_by_ref(ref)
     text = f"✅ Tournament #{tid} now uses: {name}"
     if spec:
-        text += f"\n{s.describe_tformat(spec)}\n\nWhen all squads are in, run /starttournament {tid}."
+        text += f"\n{s.describe_tformat(spec)}\n\nWhen all squads are in, run /start_tournament {tid}."
     else:
         text += f"\nCreate matches with /fixture {tid}."
     await q.edit_message_text(text)
@@ -1733,7 +1733,7 @@ async def mytournamentformats(update, ctx):
     s, uid = S(ctx), update.effective_user.id
     items = s.my_tformats(uid)
     if not items:
-        raise UserError("You haven't built any tournament structures. Use /tournamentformat <id> and 🛠 Build my own.")
+        raise UserError("You haven't built any tournament structures. Use /tournament_format <id> and 🛠 Build my own.")
     rows = []
     for ref, label, perm in items:
         rows.append([Btn(f"🗑 {label}", callback_data=f"tfd:{ref}")])
@@ -1755,10 +1755,10 @@ async def cb_tformat_manage(update, ctx):
 @handler
 async def starttournament(update, ctx):
     s, uid = S(ctx), update.effective_user.id
-    tid = arg_int(ctx, 0, "/starttournament <tournament id>")
+    tid = arg_int(ctx, 0, "/start_tournament <tournament id>")
     msgs = s.start_tournament(uid, tid)
     await update.message.reply_text("▶️ Tournament started. Fixtures were generated (create more with /fixture, "
-                                    "remove with /deletematch). Start each match with /startmatch <match id>.")
+                                    "remove with /delete_match). Start each match with /start_match <match id>.")
     await broadcast(ctx, tid, msgs)
 
 
@@ -1876,7 +1876,7 @@ async def _lm_stage_screen(update, ctx):
 @handler
 async def shapeshift(update, ctx):
     s, uid = S(ctx), update.effective_user.id
-    tid = arg_int(ctx, 0, "/shapeshift <tournament id> <team name> <player name> <year>")
+    tid = arg_int(ctx, 0, "/shape_shift <tournament id> <team name> <player name> <year>")
     rid, team_name, what = s.request_shapeshift(uid, tid, ctx.args[1:])
     await update.effective_message.reply_text(f"📨 Request sent to the host: let {what} be used in more than one "
                                               f"category for {team_name}.")
@@ -1900,7 +1900,7 @@ async def cb_shapeshift(update, ctx):
 @handler
 async def tournamentstats(update, ctx):
     s = S(ctx)
-    tid = arg_int(ctx, 0, "/tournamentstats <tournament id> [player name]")
+    tid = arg_int(ctx, 0, "/tournament_stats <tournament id> [player name]")
     t = s.tournament(tid)
     if s.is_single(tid):
         raise UserError("Friendly matches have no tournament statistics.")
@@ -1915,7 +1915,7 @@ async def tournamentstats(update, ctx):
         await update.effective_message.reply_text(text)
 
 
-# ---------------------------------------------------------------- /statscheck
+# ---------------------------------------------------------------- /stat_check
 STAT_SHORT = {"HS_num": "HS", "MD_num": "MD", "Bowl_Ave": "BAve", "Bowl_SR": "BSR", "Ct_Wk": "CtWk", "Ct_Fi": "CtFi",
               "DisPerInns": "D/Inn", "0": "Duck", "50+": "50+", "Mdns": "Mdn"}
 
@@ -1964,7 +1964,7 @@ def stat_table_pages(s: Service, dataset: str, player: str, per_page: int = 38) 
 def _ck_state(ctx) -> dict:
     st = ctx.user_data.get("ck")
     if not st:
-        raise UserError("That menu expired. Send /statscheck <player name> again.")
+        raise UserError("That menu expired. Send /stat_check <player name> again.")
     return st
 
 
@@ -1991,7 +1991,7 @@ async def _ck_formats(update, ctx, edit: bool):
 async def statscheck(update, ctx):
     s = S(ctx)
     if not ctx.args:
-        raise UserError("Usage: /statscheck <player name>   e.g. /statscheck kohli")
+        raise UserError("Usage: /stat_check <player name>   e.g. /stat_check kohli")
     query = " ".join(ctx.args)
     cands = s.stats.search_any(list(s.stats.frames), query)
     if not cands:
@@ -2253,8 +2253,11 @@ def build_app(token: str, svc: Service) -> Application:
         "promote": promote, "disqualify": disqualify, "reinstate": reinstate, "limits": limits,
         "shapeshift": shapeshift, "tournamentstats": tournamentstats, "addowner": addowner, "removeowner": removeowner, "restoreformats": restoreformats,
     }
+    renamed = {'addhost': 'add_host', 'removehost': 'remove_host', 'newtournament': 'new_tournament', 'linkgroup': 'link_group', 'unlinkgroup': 'unlink_group', 'startmatch': 'start_match', 'resendpicks': 'resend_picks', 'newformat': 'new_format', 'myformats': 'my_formats', 'availableformats': 'available_formats', 'squaddetails': 'squad_details', 'deletetournament': 'delete_tournament', 'removeteam': 'remove_team', 'deletematch': 'delete_match', 'changeowner': 'change_owner', 'statscheck': 'stat_check', 'stopmatch': 'stop_match', 'setresult': 'set_result', 'tournamentformat': 'tournament_format', 'mytournamentformats': 'my_tournament_formats', 'starttournament': 'start_tournament', 'tournamentstats': 'tournament_stats', 'addowner': 'add_owner', 'removeowner': 'remove_owner', 'restoreformats': 'restore_formats', 'shapeshift': 'shape_shift', 'setmatchformat': 'set_match_format', 'addteam': 'add_team'}
     for name, fn in cmds.items():
-        app.add_handler(CommandHandler(name, fn))
+        app.add_handler(CommandHandler(renamed.get(name, name), fn))
+        if name in renamed:                                    # the old spelling keeps working
+            app.add_handler(CommandHandler(name, fn))
     for pattern, fn in (("^nt:", cb_newtournament), ("^fa:", cb_fixture_a), ("^fb:", cb_fixture_b),
                         ("^pk:", cb_pick_player), ("^py:", cb_pick_year), ("^pc:", cb_pick_confirm), ("^sx$", cb_free_confirm), ("^pb:", cb_pick_back),
                         ("^sq:", cb_squad), ("^fw:", cb_fw), ("^sm:", cb_sm), ("^sj:", cb_accept),
@@ -2271,8 +2274,8 @@ def build_app(token: str, svc: Service) -> Application:
             BotCommand("start", "register with the bot"), BotCommand("help", "show commands"),
             BotCommand("squad", "build your squad (DM)"), BotCommand("match", "single match (use in a group)"), BotCommand("table", "standings: /table <id>"),
             BotCommand("matches", "fixtures: /matches <id>"),
-            BotCommand("availableformats", "see the match formats"),
-            BotCommand("squaddetails", "a squad: /squaddetails <id> <squad name>")])
+            BotCommand("available_formats", "see the match formats"),
+            BotCommand("squad_details", "a squad: /squad_details <id> <squad name>")])
     app.post_init = post_init
     return app
 

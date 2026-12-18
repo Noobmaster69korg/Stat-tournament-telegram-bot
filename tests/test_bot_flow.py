@@ -653,8 +653,8 @@ def test_help_has_four_buttons_and_each_shows_only_its_commands():
         await bot.help_cmd(upd, h.ctx(ALICE))
         assert m.reply_text.call_args[0][0] == bot.HELP_MENU
         assert _keyboard_data(m) == ["hp:ev", "hp:to", "hp:ho", "hp:ow"]
-        for key, must, must_not in (("ev", "/availableformats", "/broadcast"), ("to", "/squad", "/match "),
-                                    ("ho", "/tournamentformat", "/broadcast"), ("ow", "/broadcast", "/squad -")):
+        for key, must, must_not in (("ev", "/available_formats", "/broadcast"), ("to", "/squad", "/match "),
+                                    ("ho", "/tournament_format", "/broadcast"), ("ow", "/broadcast", "/squad -")):
             q, _ = await h.press(bot.cb_help, ALICE, "alice", f"hp:{key}")
             text = q.edit_message_text.call_args[0][0]
             assert must in text and must_not not in text and len(text) < 4000
