@@ -293,7 +293,8 @@ class StageMixin:
         groups = sorted({r["grp"] for r in self._stage_team_rows(tid, idx)} - {0})
         out = [((f"Group {chr(64 + g)}" if g else ""), self.stage_table(tid, idx, g), qualify) for g in groups or [0]]
         champ = self.team(t["champion"])["name"] if t["champion"] else None
-        return dict(title=title, subtitle=f"Ranked by {pri}" + (" · green = qualifying places" if qualify else ""),
+        stage_text = f"Stage {idx + 1}: {self.stage_title(t, idx)}" if spec else "Standings"
+        return dict(title=title, tournament=t["name"], stage=stage_text, subtitle=f"Ranked by {pri}",
                     groups=out, champion=champ)
 
     def format_table(self, tid: int, stage: int | None = None) -> str:

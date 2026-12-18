@@ -838,3 +838,19 @@ def test_stopmatch_setresult_and_parallel_matches_for_one_team():
         await h.cmd(bot.setresult, HOST, "host", str(m2), "tie")
         assert svc.match(m2)["winner_id"] is None
     asyncio.run(run())
+
+
+def test_table_picture_handles_groups_long_names_dq_and_a_broken_logo(tmp_path, monkeypatch):
+    from statbot import tableimg
+    bad = tmp_path / "logo.png"
+    bad.write_bytes(b"not a picture")
+    monkeypatch.setattr(tableimg, "LOGO", bad)                                # a broken logo must not break the table
+
+    def row(n, dq=0):
+        return dict(team=n, dq=dq, p=3, w=2, l=1, t=0, pts=4, deficit=2, nrr=-3)
+    data = dict(tournament="A Very Long Tournament Name For A Cup", stage="Stage 1: Group Stage",
+                subtitle="Ranked by Points > Deficit > NRR", champion="Alpha",
+                groups=[("Group A", [row("Alpha"), row("Team with an extremely long name that must shrink to fit", 1)], 1),
+                        ("Group B", [row("Beta")], 1)])
+    png = tableimg.render_tables(data)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 5000

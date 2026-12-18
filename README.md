@@ -178,3 +178,7 @@ permanent from `/mytournamentformats`; others' are kept 7 days unless a tourname
 
 - **Test all-rounders:** Statsguru has no batting strike rate for Tests, so the `SR` column there is the *bowling* strike rate (balls per wicket). It is now labelled "Bowling strike rate" and lower is better. Formats saved earlier with the wrong direction are corrected automatically when the bot starts.
 - **ODI and T20I all-rounders:** both are selectable: "Batting strike rate" (higher is better) and "Bowling strike rate" (lower is better).
+
+## Your logo on the table picture
+
+Put a PNG at `assets/logo.png` (transparent background works best) and it appears in the top-left corner of every `/table` picture. Without the file nothing is drawn there. Commit it with the rest (`git add -A`).

@@ -455,7 +455,7 @@ async def table(update, ctx):
     if not as_text:
         try:
             d = s.table_data(tid, stage)
-            png = render_tables(d["title"], d["subtitle"], d["groups"], d["champion"])
+            png = render_tables(d)
         except UserError:
             raise
         except Exception:                                  # never leave people without a table
