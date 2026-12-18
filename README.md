@@ -173,3 +173,8 @@ permanent from `/mytournamentformats`; others' are kept 7 days unless a tourname
 - A host can `/startmatch` several matches at the same time. Year limits count picks from matches still in progress, so if the same team is in two live matches, what it uses in one counts in the other.
 - `/stopmatch <match id>` calls off a match in progress (asks to confirm): picks are cleared, owners are told, the match goes back to *scheduled* and can be started again.
 - `/setresult <match id> <winning team id | tie>` corrects the winner of a finished tournament match; the points table updates. It is locked once something was built from the result: an earlier stage when the next one has started, a playoff match when later playoff matches exist, or when the tournament is over (the owner can `/deletematch` and replay).
+
+## Note on strike rates in all-rounder databases
+
+- **Test all-rounders:** Statsguru has no batting strike rate for Tests, so the `SR` column there is the *bowling* strike rate (balls per wicket). It is now labelled "Bowling strike rate" and lower is better. Formats saved earlier with the wrong direction are corrected automatically when the bot starts.
+- **ODI and T20I all-rounders:** both are selectable: "Batting strike rate" (higher is better) and "Bowling strike rate" (lower is better).

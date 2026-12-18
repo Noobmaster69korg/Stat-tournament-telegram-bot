@@ -42,8 +42,26 @@ class Service(StageMixin):
         self.db.run("UPDATE formats SET created_at=? WHERE created_at=0", int(time.time()))
         self.purge_temporary_formats()
         self.purge_temporary_tformats()
+        self._fix_test_allrounder_sr()
         # every team has its owner(s) in team_owners (teams.owner_id stays as the first, "main" owner)
         self.db.run("INSERT OR IGNORE INTO team_owners(team_id,user_id) SELECT id, owner_id FROM teams")
+
+    def _fix_test_allrounder_sr(self) -> None:
+        """Formats saved before v20 treat the Test all-rounder 'SR' (a BOWLING strike rate) as higher-is-better."""
+        for r in self.db.all("SELECT id, spec FROM formats"):
+            spec, changed = json.loads(r["spec"]), False
+            for rnd in spec.get("rounds", []):
+                for comp in rnd.get("components", []):
+                    if comp.get("dataset") != "test_allrounder":
+                        continue
+                    for c in comp.get("criteria", []):
+                        if c.get("stat") == "SR" and c.get("better") != "low":
+                            c["better"] = "low"
+                            if c.get("label") in (None, "Strike rate"):
+                                c["label"] = "Bowling strike rate"
+                            changed = True
+            if changed:
+                self.db.run("UPDATE formats SET spec=? WHERE id=?", json.dumps(spec), r["id"])
 
     # ---------------- users & roles ----------------
     def upsert_user(self, uid: int, username: str | None, name: str) -> None:

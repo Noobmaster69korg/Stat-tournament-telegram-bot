@@ -1139,3 +1139,32 @@ def test_result_corrections_are_locked_once_later_stages_depend_on_them(svc):
     _play_out(svc, tid)
     with pytest.raises(UserError, match="over"):
         svc.set_result(HOST, q2["id"], q2["team_b"])
+
+
+def test_stat_directions_are_right_in_every_dataset(svc):
+    """Runs-type stats: higher is better. Bowling average, economy, bowling strike rate and ducks: lower is better."""
+    for key, ds in svc.stats.registry.items():
+        for col, st in ds["stats"].items():
+            label = st["label"].lower()
+            if col in ("Bowl_Ave", "Bowl_SR", "Econ", "0") or ("bowling" in label and ("average" in label or "strike" in label)):
+                assert st["better"] == "low", (key, col)
+            if col in ("Runs", "Wkts", "100", "50", "4s", "6s", "Dis", "Ct", "St"):
+                assert st["better"] == "high", (key, col)
+    # in Test all-rounders the column called SR is the BOWLING strike rate (balls per wicket)
+    sr = svc.stats.registry["test_allrounder"]["stats"]["SR"]
+    assert sr["better"] == "low" and "owling" in sr["label"]
+    # in ODI / T20I all-rounders there are two: batting (higher) and bowling (lower)
+    for k in ("odi_allrounder", "t20i_allrounder"):
+        st = svc.stats.registry[k]["stats"]
+        assert st["SR"]["better"] == "high" and "atting" in st["SR"]["label"]
+        assert st["Bowl_SR"]["better"] == "low"
+
+
+def test_formats_saved_with_the_wrong_test_allrounder_sr_direction_are_fixed_on_start(svc):
+    comp = _comp(name="AR", dataset="test_allrounder",
+                 criteria=[{"stat": "SR", "label": "Strike rate", "better": "high", "decimals": 2}])
+    ref = svc.save_format(OWNER, _spec(name="Old AR", rounds=[{"name": "R1", "components": [comp]}]))
+    Service(svc.db, svc.stats, OWNER)                                          # like a restart
+    fixed = json.loads(svc.db.one("SELECT spec FROM formats WHERE id=?", int(ref[3:]))["spec"])
+    crit = fixed["rounds"][0]["components"][0]["criteria"][0]
+    assert crit["better"] == "low" and crit["label"] == "Bowling strike rate"

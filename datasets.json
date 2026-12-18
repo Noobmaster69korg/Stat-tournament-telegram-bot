@@ -187,8 +187,8 @@
         "decimals": 2
       },
       "SR": {
-        "label": "Strike rate",
-        "better": "high",
+        "label": "Bowling strike rate",
+        "better": "low",
         "decimals": 2
       },
       "HS_num": {
@@ -410,7 +410,7 @@
         "decimals": 2
       },
       "SR": {
-        "label": "Strike rate",
+        "label": "Batting strike rate",
         "better": "high",
         "decimals": 2
       },
@@ -647,7 +647,7 @@
         "decimals": 2
       },
       "SR": {
-        "label": "Strike rate",
+        "label": "Batting strike rate",
         "better": "high",
         "decimals": 2
       },
