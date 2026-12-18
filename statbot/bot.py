@@ -68,6 +68,7 @@ HELP_HOST = (
     "/unlock <team id> - let a team edit its squad again\n"
     "/removeteam <team id>, /changeowner <team id> @user, /addowner and /removeowner - fix teams "
     "(before a match has started)\n"
+    "/setmatchformat <id> - change the match format (rounds, categories) until the first match starts\n"
     "/settings <id> - year limits, squad size, points, ranking priority, categories\n"
     "/limits <id> - limits per stage and per category\n"
     "/addhost <id> @user - add a co-host (also /removehost, /hosts)\n"
@@ -301,6 +302,33 @@ async def tournaments(update, ctx):
     await update.message.reply_text("\n".join(
         f"#{t['id']} {t['name']} ({t['format_file'][:-5]}) - {len(s.teams_of(t['id']))} teams, "
         f"{len(s.group_ids(t['id']))} group(s) linked" for t in ts))
+
+
+@handler
+async def setmatchformat(update, ctx):
+    s, uid = S(ctx), update.effective_user.id
+    tid = arg_int(ctx, 0, "/setmatchformat <tournament id>")
+    t = s.require_host_of(uid, tid)
+    if s.is_single(tid):
+        raise UserError("A friendly match keeps the format it was created with.")
+    if s.db.one("SELECT 1 FROM matches WHERE tournament_id=? AND status!='scheduled'", tid):
+        raise UserError("A match has already started or finished, so the match format can't change any more.")
+    fmts = s.list_formats(uid)
+    await update.message.reply_text(
+        f"{t['name']} currently uses: {s.load_format(t).name}\nChoose the new match format "
+        f"(allowed only until the first match starts):",
+        reply_markup=Kb([[Btn(label, callback_data=f"mf:{tid}:{i}")] for i, (_ref, label) in enumerate(fmts)]))
+
+
+@handler
+async def cb_setmatchformat(update, ctx):
+    q, s = update.callback_query, S(ctx)
+    _, tid, i = q.data.split(":")
+    fmts = s.list_formats(q.from_user.id)
+    if int(i) >= len(fmts):
+        raise UserError("That menu is out of date. Send /setmatchformat again.")
+    name = s.set_match_format(q.from_user.id, int(tid), fmts[int(i)][0])
+    await q.edit_message_text(f"✅ Match format of #{tid} is now: {name}\n{s.describe_format(s.format_by_ref(fmts[int(i)][0]))}")
 
 
 @handler
@@ -2212,7 +2240,7 @@ def build_app(token: str, svc: Service) -> Application:
     app.bot_data["svc"] = svc
     cmds = {
         "start": start, "help": help_cmd, "addhost": addhost, "removehost": removehost, "hosts": hosts,
-        "newtournament": newtournament, "tournaments": tournaments, "ongoing_tournaments": ongoing_tournaments, "settings": settings,
+        "newtournament": newtournament, "tournaments": tournaments, "ongoing_tournaments": ongoing_tournaments, "setmatchformat": setmatchformat, "settings": settings,
         "addteam": addteam, "teams": teams, "linkgroup": linkgroup, "unlinkgroup": unlinkgroup,
         "unlock": unlock, "fixture": fixture, "matches": matches, "table": table,
         "startmatch": startmatch, "resendpicks": resendpicks, "squad": squad,
@@ -2231,7 +2259,7 @@ def build_app(token: str, svc: Service) -> Application:
                         ("^pk:", cb_pick_player), ("^py:", cb_pick_year), ("^pc:", cb_pick_confirm), ("^sx$", cb_free_confirm), ("^pb:", cb_pick_back),
                         ("^sq:", cb_squad), ("^fw:", cb_fw), ("^sm:", cb_sm), ("^sj:", cb_accept),
                         ("^fd:", cb_format_delete), ("^fp:", cb_format_permanent), ("^sc:", cb_cancel_challenge), ("^sp:", cb_free_player), ("^sy:", cb_free_year),
-                        ("^sb$", cb_free_back), ("^yn:", cb_year_blocked), ("^bc:", cb_broadcast), ("^hp:", cb_help), ("^ck:", cb_statscheck), ("^tf:", cb_tf), ("^tb:", cb_tb),
+                        ("^sb$", cb_free_back), ("^yn:", cb_year_blocked), ("^bc:", cb_broadcast), ("^hp:", cb_help), ("^ck:", cb_statscheck), ("^mf:", cb_setmatchformat), ("^tf:", cb_tf), ("^tb:", cb_tb),
                         ("^tf[dp]:", cb_tformat_manage), ("^lm:", cb_limits), ("^ss:", cb_shapeshift), ("^dx:", cb_confirm_delete)):
         app.add_handler(CallbackQueryHandler(fn, pattern=pattern))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, on_text))

@@ -892,3 +892,21 @@ def test_ongoing_tournaments_lists_hosts_without_owner():
         out = await h.cmd(bot.ongoing_tournaments, BOB, "bob")
         assert "Cup" in out and "@host" in out and "@own" not in out
     asyncio.run(run())
+
+
+def test_match_format_can_change_only_before_a_match_starts():
+    async def run():
+        h = Harness()
+        svc = h.svc
+        for uid, un in ((OWNER, "own"), (HOST, "host")):
+            svc.upsert_user(uid, un, un)
+        tid = svc.create_tournament("Cup", OWNER, "ipl_classic.json")
+        svc.add_tournament_host(tid, HOST)
+        assert "currently uses" in await h.cmd(bot.setmatchformat, HOST, "host", str(tid))
+        assert "not a host" in await h.cmd(bot.setmatchformat, BOB, "bob", str(tid))
+        q, _ = await h.press(bot.cb_setmatchformat, HOST, "host", f"mf:{tid}:0")
+        assert "is now" in q.edit_message_text.call_args[0][0]
+        ta = svc.add_team(tid, ALICE, "Alpha") if hasattr(svc, "add_team") else None
+        svc.db.run("INSERT INTO matches(tournament_id,team_a,team_b,status) VALUES(?,?,?,'picking')", tid, 1, 2)
+        assert "can't change" in await h.cmd(bot.setmatchformat, HOST, "host", str(tid))
+    asyncio.run(run())

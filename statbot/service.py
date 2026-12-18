@@ -326,6 +326,17 @@ class Service(StageMixin):
         return self.db.all(f"SELECT * FROM tournaments WHERE {not_single} AND id IN "
                            f"(SELECT tournament_id FROM tournament_hosts WHERE user_id=?) ORDER BY id", uid)
 
+    def set_match_format(self, uid: int, tid: int, ref: str) -> str:
+        """Switch a tournament's match format. Only while no match has started, so past picks always fit their format."""
+        self.require_host_of(uid, tid)
+        if self.is_single(tid):
+            raise UserError("A friendly match keeps the format it was created with.")
+        if self.db.one("SELECT 1 FROM matches WHERE tournament_id=? AND status!='scheduled'", tid):
+            raise UserError("A match has already started or finished, so the match format can't change any more.")
+        fmt = self.format_by_ref(ref)
+        self.db.run("UPDATE tournaments SET format_file=? WHERE id=?", ref, tid)
+        return fmt.name
+
     def ongoing_tournaments(self):
         """[(tournament, [host labels without the owner])] for every real (non-friendly) tournament that isn't finished."""
         out = []

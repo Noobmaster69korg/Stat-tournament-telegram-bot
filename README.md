@@ -190,3 +190,4 @@ Put a PNG at `assets/logo.png` (transparent background works best) and it appear
 
 ## v23
 - `/ongoing_tournaments` (everyone): unfinished tournaments with their hosts (the owner is not listed).
+- `/setmatchformat <id>` (host or owner): switch the match format of a tournament until its first match starts.
